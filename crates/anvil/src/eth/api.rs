@@ -30,7 +30,7 @@ use crate::{
     mem::transaction_build,
 };
 use alloy_consensus::{
-    Account, Blob,
+    Account, Blob, Signed, TxEip2930,
     transaction::{Recovered, eip4844::TxEip4844Variant},
 };
 use alloy_dyn_abi::TypedData;
@@ -103,10 +103,12 @@ use tokio::{
 };
 use yansi::Paint;
 
+use seismic_alloy_consensus::{ML_DSA_65_SIGNATURE_GAS, SeismicSignature, SeismicSignedTx};
 use seismic_crypto::pq::TxIoKeypair;
 use seismic_prelude::foundry::{
-    AnyNetwork, AnyRpcBlock, AnyRpcTransaction, Decodable712, SeismicCallRequest,
-    SeismicRawTxRequest, SimulatePayload, TransactionRequest, TypedDataRequest, tx_builder,
+    AnyNetwork, AnyRpcBlock, AnyRpcTransaction, AnyTxEnvelope, Decodable712, SeismicCallRequest,
+    SeismicRawTxRequest, SimulatePayload, TransactionRequest, TxEnvelope, TypedDataRequest,
+    tx_builder,
 };
 
 /// The client version: `anvil/v{major}.{minor}.{patch}`
@@ -198,9 +200,11 @@ impl EthApi {
             EthRequest::EthGetBalance(addr, block) => {
                 self.balance(addr, block).await.to_rpc_result()
             }
-            EthRequest::EthGetTransactionByHash(hash) => {
-                self.transaction_by_hash(hash).await.to_rpc_result()
-            }
+            EthRequest::EthGetTransactionByHash(hash, include_pq_signatures) => self
+                .transaction_by_hash(hash)
+                .await
+                .map(|tx| tx.map(|tx| self.include_pq_signature(tx, include_pq_signatures)))
+                .to_rpc_result(),
             EthRequest::EthSendTransaction(request) => {
                 self.send_transaction(*request).await.to_rpc_result()
             }
@@ -223,16 +227,30 @@ impl EthApi {
             EthRequest::EthGetFlaggedStorageAt(addr, slot, block) => {
                 self.flagged_storage_at(addr, slot, block).await.to_rpc_result()
             }
-            EthRequest::EthGetBlockByHash(hash, full) => {
+            EthRequest::EthGetBlockByHash(hash, full, include_pq_signatures) => {
                 if full {
-                    self.block_by_hash_full(hash).await.to_rpc_result()
+                    self.block_by_hash_full(hash)
+                        .await
+                        .map(|block| {
+                            block.map(|block| {
+                                self.include_pq_signatures(block, include_pq_signatures)
+                            })
+                        })
+                        .to_rpc_result()
                 } else {
                     self.block_by_hash(hash).await.to_rpc_result()
                 }
             }
-            EthRequest::EthGetBlockByNumber(num, full) => {
+            EthRequest::EthGetBlockByNumber(num, full, include_pq_signatures) => {
                 if full {
-                    self.block_by_number_full(num).await.to_rpc_result()
+                    self.block_by_number_full(num)
+                        .await
+                        .map(|block| {
+                            block.map(|block| {
+                                self.include_pq_signatures(block, include_pq_signatures)
+                            })
+                        })
+                        .to_rpc_result()
                 } else {
                     self.block_by_number(num).await.to_rpc_result()
                 }
@@ -316,12 +334,24 @@ impl EthApi {
             EthRequest::EthGetRawTransactionByBlockNumberAndIndex(num, index) => {
                 self.raw_transaction_by_block_number_and_index(num, index).await.to_rpc_result()
             }
-            EthRequest::EthGetTransactionByBlockHashAndIndex(hash, index) => {
-                self.transaction_by_block_hash_and_index(hash, index).await.to_rpc_result()
-            }
-            EthRequest::EthGetTransactionByBlockNumberAndIndex(num, index) => {
-                self.transaction_by_block_number_and_index(num, index).await.to_rpc_result()
-            }
+            EthRequest::EthGetTransactionByBlockHashAndIndex(
+                hash,
+                index,
+                include_pq_signatures,
+            ) => self
+                .transaction_by_block_hash_and_index(hash, index)
+                .await
+                .map(|tx| tx.map(|tx| self.include_pq_signature(tx, include_pq_signatures)))
+                .to_rpc_result(),
+            EthRequest::EthGetTransactionByBlockNumberAndIndex(
+                num,
+                index,
+                include_pq_signatures,
+            ) => self
+                .transaction_by_block_number_and_index(num, index)
+                .await
+                .map(|tx| tx.map(|tx| self.include_pq_signature(tx, include_pq_signatures)))
+                .to_rpc_result(),
             EthRequest::EthGetTransactionReceipt(tx) => {
                 self.transaction_receipt(tx).await.to_rpc_result()
             }
@@ -564,7 +594,26 @@ impl EthApi {
             }
             _ => {
                 for signer in self.signers.iter() {
-                    if signer.accounts().contains(from) {
+                    if signer.is_signer_for(*from) {
+                        // ML-DSA-65 cannot sign a legacy transaction: send it as EIP-2930, as
+                        // Seismic SDKs do for post-quantum accounts.
+                        let request = match request {
+                            TypedTransactionRequest::Legacy(tx)
+                                if signer.is_pq_signer_for(*from) =>
+                            {
+                                TypedTransactionRequest::EIP2930(TxEip2930 {
+                                    chain_id: tx.chain_id.unwrap_or_else(|| self.chain_id()),
+                                    nonce: tx.nonce,
+                                    gas_price: tx.gas_price,
+                                    gas_limit: tx.gas_limit,
+                                    to: tx.to,
+                                    value: tx.value,
+                                    access_list: Default::default(),
+                                    input: tx.input,
+                                })
+                            }
+                            request => request,
+                        };
                         let signature = signer.sign_transaction(request.clone(), from)?;
                         return build_typed_transaction(request, signature);
                     }
@@ -592,7 +641,9 @@ impl EthApi {
         match self.pool.get_transaction(hash) {
             Some(tx) => Ok(Some(tx.transaction.encoded_2718().into())),
             None => match self.backend.transaction_by_hash(hash).await? {
-                Some(tx) => Ok(Some(tx.inner().inner.encoded_2718().into())),
+                Some(tx) => Ok(Some(
+                    self.include_pq_signature(tx, Some(true)).inner().inner.encoded_2718().into(),
+                )),
                 None => Ok(None),
             },
         }
@@ -1041,8 +1092,15 @@ impl EthApi {
     pub async fn sign_typed_data_v4(&self, address: Address, data: &TypedData) -> Result<String> {
         node_info!("eth_signTypedData_v4");
         let signer = self.get_signer(address).ok_or(BlockchainError::NoSignerAvailable)?;
-        let signature = signer.sign_typed_data(address, data).await?;
-        let signature = alloy_primitives::hex::encode(signature.as_bytes());
+        // ECDSA: `r ‖ s ‖ v`. ML-DSA-65: `public_key ‖ signature`, as Seismic SDKs expect.
+        let signature = match signer.sign_typed_data(address, data).await? {
+            SeismicSignature::Ecdsa(signature) => {
+                alloy_primitives::hex::encode(signature.as_bytes())
+            }
+            SeismicSignature::MlDsa65(signature) => alloy_primitives::hex::encode(
+                [signature.public_key().as_ref(), signature.signature().as_ref()].concat(),
+            ),
+        };
         Ok(format!("0x{signature}"))
     }
 
@@ -1080,6 +1138,7 @@ impl EthApi {
                     None,
                     EvmOverrides::default(),
                     SeismicClassification::Untrusted,
+                    self.signature_gas(from),
                 )
                 .await
             {
@@ -1115,6 +1174,7 @@ impl EthApi {
                     None,
                     EvmOverrides::default(),
                     SeismicClassification::Untrusted,
+                    self.signature_gas(from),
                 )
                 .await
             {
@@ -1288,6 +1348,7 @@ impl EthApi {
         seismic_request: WithOtherFields<TransactionRequest>,
         block_number: Option<BlockId>,
         overrides: EvmOverrides,
+        signature_gas: u64,
     ) -> Result<Bytes> {
         node_info!("eth_call");
         let block_request = self.block_request(block_number).await?;
@@ -1318,7 +1379,7 @@ impl EthApi {
         self.on_blocking_task(|this| async move {
             let (exit, out, gas, _) = this
                 .backend
-                .seismic_call(seismic_request, fees, Some(block_request), overrides)
+                .seismic_call(seismic_request, fees, Some(block_request), overrides, signature_gas)
                 .await?;
             trace!(target : "node", "Call status {:?}, gas {}", exit, gas);
             ensure_return_ok(exit, &out)
@@ -1354,7 +1415,8 @@ impl EthApi {
                 tx.inner.max_priority_fee_per_gas = None;
                 tx.inner.max_fee_per_blob_gas = None;
 
-                match self.seismic_call(WithOtherFields::new(tx), block_number, overrides).await {
+                match self.seismic_call(WithOtherFields::new(tx), block_number, overrides, 0).await
+                {
                     Ok(bytes) => Ok(bytes),
                     Err(original_err) => {
                         // Only attach a custom message if user tried to set `from` != zero
@@ -1377,8 +1439,8 @@ impl EthApi {
             }
             other => {
                 // seismic_call re-derives the classification, so the marker is unused here.
-                let (request, _) = Self::recover_signed_request(other)?;
-                self.seismic_call(request, block_number, overrides).await
+                let (request, _, signature_gas) = Self::recover_signed_request(other)?;
+                self.seismic_call(request, block_number, overrides, signature_gas).await
             }
         }
     }
@@ -1456,6 +1518,7 @@ impl EthApi {
                     FeeDetails::zero(),
                     block_env,
                     SeismicClassification::Untrusted,
+                    0,
                 )?;
                 ensure_return_ok(exit, &out)?;
 
@@ -1484,7 +1547,7 @@ impl EthApi {
     ) -> Result<U256> {
         node_info!("eth_estimateGas");
 
-        let (request, classification) = match request {
+        let (request, classification, signature_gas) = match request {
             SeismicCallRequest::TransactionRequest(mut tx) => {
                 // See comment in eth_call above — same rationale.
                 tx.inner.from = None;
@@ -1494,7 +1557,7 @@ impl EthApi {
                 tx.inner.max_fee_per_gas = None;
                 tx.inner.max_priority_fee_per_gas = None;
                 tx.inner.max_fee_per_blob_gas = None;
-                (WithOtherFields::new(tx), SeismicClassification::Untrusted)
+                (WithOtherFields::new(tx), SeismicClassification::Untrusted, 0)
             }
             other => Self::recover_signed_request(other)?,
         };
@@ -1504,6 +1567,7 @@ impl EthApi {
             block_number.or_else(|| Some(BlockNumber::Pending.into())),
             overrides,
             classification,
+            signature_gas,
         )
         .await
         .map(U256::from)
@@ -2598,6 +2662,7 @@ impl EthApi {
                                     None,
                                     EvmOverrides::default(),
                                     SeismicClassification::Untrusted,
+                                    0,
                                 )
                                 .await
                         {
@@ -3076,6 +3141,7 @@ impl EthApi {
             Some(BlockId::latest()),
             EvmOverrides::default(),
             SeismicClassification::Untrusted,
+            0,
         );
 
         let fees_fut = self.fee_history(
@@ -3175,11 +3241,70 @@ impl EthApi {
         Ok(blocks_to_mine)
     }
 
+    /// `includePqSignatures`: transaction objects leave the node Ethereum-compatible, an ML-DSA-65
+    /// signature redacted (see `transaction_build`). When the flag is `true`, the signature of
+    /// `tx` is put back, which adds `signatureScheme`, `pqPublicKey` and `pqSignature`.
+    fn include_pq_signature(
+        &self,
+        tx: AnyRpcTransaction,
+        include_pq_signatures: Option<bool>,
+    ) -> AnyRpcTransaction {
+        let WithOtherFields { inner: mut tx, other } = tx.0;
+        let hash = tx.tx_hash();
+        if include_pq_signatures != Some(true) {
+            return AnyRpcTransaction(WithOtherFields { inner: tx, other });
+        }
+        let signature = self
+            .pool
+            .get_transaction(hash)
+            .map(|pending| pending.transaction.seismic_signature())
+            .or_else(|| self.backend.mined_transaction_signature(hash));
+        if let Some(signature) = signature.filter(SeismicSignature::is_pq) {
+            let signer = tx.inner.signer();
+            let envelope = match tx.inner.into_inner() {
+                AnyTxEnvelope::Seismic(envelope) => {
+                    AnyTxEnvelope::Seismic(with_signature(envelope, signature))
+                }
+                other => other,
+            };
+            tx.inner = Recovered::new_unchecked(envelope, signer);
+        }
+        AnyRpcTransaction(WithOtherFields { inner: tx, other })
+    }
+
+    /// [`Self::include_pq_signature`] for the full transactions of a block.
+    fn include_pq_signatures(
+        &self,
+        mut block: AnyRpcBlock,
+        include_pq_signatures: Option<bool>,
+    ) -> AnyRpcBlock {
+        if include_pq_signatures == Some(true)
+            && let BlockTransactions::Full(txs) = &mut block.0.inner.transactions
+        {
+            *txs = std::mem::take(txs)
+                .into_iter()
+                .map(|tx| self.include_pq_signature(tx, include_pq_signatures))
+                .collect();
+        }
+        block
+    }
+
+    /// The signature gas the node pays when it signs for `from`: `ML_DSA_65_SIGNATURE_GAS` for a
+    /// post-quantum dev account, 0 for an ECDSA one.
+    fn signature_gas(&self, from: Address) -> u64 {
+        if self.signers.iter().any(|signer| signer.is_pq_signer_for(from)) {
+            ML_DSA_65_SIGNATURE_GAS
+        } else {
+            0
+        }
+    }
+
     /// Decode a signed SeismicCallRequest (TypedData or Bytes) into a
-    /// WithOtherFields<TransactionRequest> with the authenticated sender set as `from`.
+    /// WithOtherFields<TransactionRequest> with the authenticated sender set as `from`, and the
+    /// signature gas of its scheme (0 for ECDSA, `ML_DSA_65_SIGNATURE_GAS` for ML-DSA-65).
     fn recover_signed_request(
         request: SeismicCallRequest,
-    ) -> Result<(WithOtherFields<TransactionRequest>, SeismicClassification)> {
+    ) -> Result<(WithOtherFields<TransactionRequest>, SeismicClassification, u64)> {
         let typed_tx = match request {
             SeismicCallRequest::TypedData(td) => {
                 TypedTransaction::decode_712(&td).map_err(|e| {
@@ -3203,6 +3328,7 @@ impl EthApi {
             }
         };
 
+        let signature_gas = typed_tx.seismic_signature().intrinsic_gas();
         // Recover the sender — seismic txs use seismic-specific recovery, non-seismic use
         // PendingTransaction for standard recovery.
         let (tx, sender, classification) =
@@ -3231,7 +3357,7 @@ impl EthApi {
 
         let mut request = WithOtherFields::new(tx);
         request.inner.inner.from = Some(sender);
-        Ok((request, classification))
+        Ok((request, classification, signature_gas))
     }
 
     async fn do_estimate_gas(
@@ -3240,6 +3366,7 @@ impl EthApi {
         block_number: Option<BlockId>,
         overrides: EvmOverrides,
         classification: SeismicClassification,
+        signature_gas: u64,
     ) -> Result<u128> {
         let block_request = self.block_request(block_number).await?;
         // check if the number predates the fork, if in fork mode
@@ -3278,7 +3405,7 @@ impl EthApi {
                     if let Some(block_overrides) = overrides.block {
                         cache_db.apply_block_overrides(*block_overrides, &mut block)?;
                     }
-                    this.do_estimate_gas_with_state(request, &cache_db, block)
+                    this.do_estimate_gas_with_state(request, &cache_db, block, signature_gas)
                 })
                 .await?
         })
@@ -3293,6 +3420,7 @@ impl EthApi {
         mut seismic_request: WithOtherFields<TransactionRequest>,
         state: &dyn DatabaseRef,
         block_env: BlockEnv,
+        signature_gas: u64,
     ) -> Result<u128> {
         // If the request is a simple native token transfer we can optimize
         // We assume it's a transfer if we have no input data.
@@ -3311,7 +3439,7 @@ impl EthApi {
             && let Ok(target_code) = self.backend.get_code_with_state(&state, *to)
             && target_code.as_ref().is_empty()
         {
-            return Ok(MIN_TRANSACTION_GAS);
+            return Ok(MIN_TRANSACTION_GAS + signature_gas as u128);
         }
 
         let fees = FeeDetails::new(
@@ -3357,6 +3485,7 @@ impl EthApi {
             call_to_estimate,
             fees.clone(),
             block_env.clone(),
+            signature_gas,
         );
 
         let gas_used = match ethres.try_into()? {
@@ -3396,6 +3525,7 @@ impl EthApi {
                 WithOtherFields::new(request.clone()),
                 fees.clone(),
                 block_env.clone(),
+                signature_gas,
             );
 
             match ethres.try_into()? {
@@ -3769,6 +3899,26 @@ fn convert_transact_out(out: &Option<Output>) -> Bytes {
         None => Default::default(),
         Some(Output::Call(out)) => out.to_vec().into(),
         Some(Output::Create(out, _)) => out.to_vec().into(),
+    }
+}
+
+/// `envelope` with `signature` in place of its own, keeping its hash. Only the types that can
+/// carry an ML-DSA-65 signature are changed.
+fn with_signature(envelope: TxEnvelope, signature: SeismicSignature) -> TxEnvelope {
+    match envelope {
+        TxEnvelope::Eip2930(tx) => {
+            let (tx, _, hash) = SeismicSignedTx::into_parts(tx);
+            TxEnvelope::Eip2930(Signed::new_unchecked(tx, signature, hash))
+        }
+        TxEnvelope::Eip1559(tx) => {
+            let (tx, _, hash) = SeismicSignedTx::into_parts(tx);
+            TxEnvelope::Eip1559(Signed::new_unchecked(tx, signature, hash))
+        }
+        TxEnvelope::Seismic(tx) => {
+            let (tx, _, hash) = SeismicSignedTx::into_parts(tx);
+            TxEnvelope::Seismic(Signed::new_unchecked(tx, signature, hash))
+        }
+        other => other,
     }
 }
 
