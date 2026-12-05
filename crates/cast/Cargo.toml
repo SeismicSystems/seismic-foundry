@@ -23,7 +23,7 @@ path = "bin/main.rs"
 [dependencies]
 seismic-prelude.workspace = true
 seismic-alloy-consensus = { workspace = true, features = ["k256"] }
-secp256k1 = "0.30"
+seismic-crypto.workspace = true
 
 # lib
 foundry-block-explorers.workspace = true

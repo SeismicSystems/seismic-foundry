@@ -16,15 +16,20 @@ use alloy_signer_local::PrivateKeySigner;
 use alloy_sol_types::{SolValue, sol};
 use anvil::{NodeConfig, spawn};
 use chrono::{Datelike, Utc};
-use secp256k1::{PublicKey, SecretKey};
-use seismic_crypto::{AesKeyDomain, aes_decrypt, ecdh_decrypt_aead};
-use std::{fs, str::FromStr};
+use seismic_crypto::{
+    AesKeyDomain, aes_decrypt,
+    pq::{SharedSecret, TxIoKeypair},
+};
+use std::{fs, str::FromStr, sync::LazyLock};
 
-use seismic_prelude::foundry::{
-    AnyNetwork, AnyTxEnvelope, EthereumWallet, SeismicCallExt, SeismicCallRequest,
-    SeismicProviderBuilder, SeismicProviderExt, ShieldedCallExt, SignedProviderExt, SimBlock,
-    SimulatePayload, TransactionRequest, TxLegacyFields, TxSeismic, TxSeismicElements,
-    TxSeismicMetadata, TypedDataRequest, test_utils, tx_builder,
+use seismic_prelude::{
+    client::PqSigner,
+    foundry::{
+        AnyNetwork, AnyTxEnvelope, EthereumWallet, SeismicCallExt, SeismicCallRequest,
+        SeismicProviderBuilder, SeismicProviderExt, ShieldedCallExt, SignedProviderExt, SimBlock,
+        SimulatePayload, TransactionRequest, TxEnvelope, TxLegacyFields, TxSeismic,
+        TxSeismicElements, TxSeismicMetadata, TypedDataRequest, test_utils, tx_builder,
+    },
 };
 
 // common utils
@@ -72,12 +77,16 @@ pub fn get_encryption_nonce() -> U96 {
     U96::MAX
 }
 
+/// One ML-KEM-768 encapsulation to sanvil's well-known tx-io key, shared by every request the
+/// tests build so a response can be decrypted with the secret its request was encrypted with.
+static ENCAPSULATION: LazyLock<(Bytes, SharedSecret)> = LazyLock::new(|| {
+    TxSeismicElements::encapsulate(TxIoKeypair::well_known().public_key()).unwrap()
+});
+
 pub fn get_seismic_elements(signed_read: bool) -> TxSeismicElements {
-    let encryption_sk = get_encryption_private_key();
-    let encryption_pk = PublicKey::from_secret_key_global(&encryption_sk);
     let encryption_nonce = get_encryption_nonce();
     TxSeismicElements {
-        encryption_pubkey: encryption_pk,
+        encapsulated_key: ENCAPSULATION.0.clone(),
         encryption_nonce,
         message_version: 0,
         recent_block_hash: B256::ZERO,
@@ -86,14 +95,16 @@ pub fn get_seismic_elements(signed_read: bool) -> TxSeismicElements {
     }
 }
 
-pub fn get_encryption_private_key() -> SecretKey {
-    SecretKey::from_str("000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f")
-        .expect("Invalid private key")
+/// The secret of [`ENCAPSULATION`], after checking `network_pubkey` (from
+/// `seismic_getTeePublicKey`) is the key it was encapsulated to.
+pub fn get_shared_secret(network_pubkey: &Bytes) -> &'static SharedSecret {
+    assert_eq!(network_pubkey.as_ref(), TxIoKeypair::well_known().public_key());
+    &ENCAPSULATION.1
 }
 
 pub async fn get_unsigned_seismic_tx_request(
     signer: &PrivateKeySigner,
-    pk: &PublicKey,
+    pk: &Bytes,
     nonce: u64,
     to: TxKind,
     chain_id: u64,
@@ -109,9 +120,8 @@ pub async fn get_unsigned_seismic_tx_request(
     let metadata =
         TxSeismicMetadata { sender, legacy_fields, seismic_elements: seismic_elements.clone() };
 
-    let encrypted_input = seismic_elements
-        .client_encrypt(&plaintext, &pk, &get_encryption_private_key(), &metadata)
-        .unwrap();
+    let encrypted_input =
+        seismic_elements.client_encrypt(&plaintext, get_shared_secret(pk), &metadata).unwrap();
 
     TransactionRequest {
         inner: AlloyTransactionRequest {
@@ -132,14 +142,14 @@ pub async fn get_unsigned_seismic_tx_request(
 }
 
 pub async fn sign_tx(wallet: PrivateKeySigner, tx: TransactionRequest) -> AnyTxEnvelope {
-    let signer = EthereumWallet::from(wallet);
+    let signer = EthereumWallet::from_ecdsa_signer(wallet);
     <TransactionRequest as TransactionBuilder<AnyNetwork>>::build(tx, &signer).await.unwrap()
 }
 
 /// Create a seismic transaction with typed data
 pub async fn get_signed_seismic_tx_typed_data(
     signer: &PrivateKeySigner,
-    pk: &PublicKey,
+    pk: &Bytes,
     nonce: u64,
     to: TxKind,
     chain_id: u64,
@@ -159,9 +169,8 @@ pub async fn get_signed_seismic_tx_typed_data(
     let metadata =
         TxSeismicMetadata { sender, legacy_fields, seismic_elements: seismic_elements.clone() };
 
-    let encrypted_input = seismic_elements
-        .client_encrypt(&plaintext, &pk, &get_encryption_private_key(), &metadata)
-        .unwrap();
+    let encrypted_input =
+        seismic_elements.client_encrypt(&plaintext, get_shared_secret(pk), &metadata).unwrap();
 
     let tx = TransactionRequest {
         inner: AlloyTransactionRequest {
@@ -183,7 +192,7 @@ pub async fn get_signed_seismic_tx_typed_data(
     let signed = sign_tx(signer.clone(), tx).await;
 
     match signed {
-        AnyTxEnvelope::Seismic(tx) => tx.into(),
+        AnyTxEnvelope::Seismic(TxEnvelope::Seismic(tx)) => tx.into(),
         _ => panic!("Signed transaction is not a seismic transaction"),
     }
 }
@@ -201,7 +210,7 @@ async fn test_seismic_transaction_rpc() {
     let signer = handle.dev_wallets().next().unwrap();
     let provider = SeismicProviderBuilder::new()
         .foundry()
-        .wallet(EthereumWallet::new(signer.clone()))
+        .wallet(EthereumWallet::from_ecdsa_signer(signer.clone()))
         .connect_http(reqwest::Url::parse(handle.http_endpoint().as_str()).unwrap())
         .await
         .unwrap();
@@ -309,19 +318,18 @@ async fn test_seismic_transaction_rpc() {
     };
 
     let decrypted = seismic_elements
-        .client_decrypt(&res, &network_pubkey, &get_encryption_private_key(), &metadata)
+        .client_decrypt(&res, get_shared_secret(&network_pubkey), &metadata)
         .unwrap();
     assert_eq!(Bytes::from(decrypted), test_utils::ContractTestContext::get_code());
     assert!(
-        ecdh_decrypt_aead(
-            &network_pubkey,
-            &get_encryption_private_key(),
-            AesKeyDomain::TxRequest,
-            &res,
-            seismic_elements.get_enclave_nonce(),
-            &metadata.encode_as_aad(),
-        )
-        .is_err(),
+        get_shared_secret(&network_pubkey)
+            .decrypt_aead(
+                AesKeyDomain::TxRequest,
+                &res,
+                seismic_elements.get_enclave_nonce(),
+                &metadata.encode_as_aad(),
+            )
+            .is_err(),
         "signed-read response must not decrypt with the request traffic key"
     );
 
@@ -397,7 +405,7 @@ async fn test_payable_call_and_estimate_gas_require_signed_request() {
     let signer = handle.dev_wallets().next().unwrap();
     let provider = SeismicProviderBuilder::new()
         .foundry()
-        .wallet(EthereumWallet::new(signer.clone()))
+        .wallet(EthereumWallet::from_ecdsa_signer(signer.clone()))
         .connect_http(reqwest::Url::parse(handle.http_endpoint().as_str()).unwrap())
         .await
         .unwrap();
@@ -512,7 +520,7 @@ async fn test_payable_call_and_estimate_gas_require_signed_request() {
 async fn test_seismic_rng_different_per_transaction() {
     // Spin up node with auto-mine
     let (_api, handle) = spawn(NodeConfig::test()).await;
-    let wallet = EthereumWallet::new(handle.dev_wallets().next().unwrap().clone());
+    let wallet = EthereumWallet::from_ecdsa_signer(handle.dev_wallets().next().unwrap().clone());
     let provider = SeismicProviderBuilder::new()
         .foundry()
         .wallet(wallet)
@@ -640,7 +648,7 @@ async fn test_seismic_precompiles_end_to_end() {
     // Spin up node, get provider & deployer
     let (api, handle) = spawn(NodeConfig::test()).await;
     api.anvil_set_auto_mine(true).await.unwrap();
-    let wallet = EthereumWallet::new(handle.dev_wallets().next().unwrap().clone());
+    let wallet = EthereumWallet::from_ecdsa_signer(handle.dev_wallets().next().unwrap().clone());
     let provider = SeismicProviderBuilder::new()
         .foundry()
         .wallet(wallet)
@@ -875,7 +883,7 @@ async fn test_txtype_unauthenticated_simulate_cannot_forge_seismic() {
     let signer = handle.dev_wallets().next().unwrap();
     let provider = SeismicProviderBuilder::new()
         .foundry()
-        .wallet(EthereumWallet::new(signer.clone()))
+        .wallet(EthereumWallet::from_ecdsa_signer(signer.clone()))
         .connect_http(reqwest::Url::parse(handle.http_endpoint().as_str()).unwrap())
         .await
         .unwrap();
@@ -941,7 +949,7 @@ async fn test_txtype_signed_estimate_classifies_seismic() {
     let signer = handle.dev_wallets().next().unwrap();
     let provider = SeismicProviderBuilder::new()
         .foundry()
-        .wallet(EthereumWallet::new(signer.clone()))
+        .wallet(EthereumWallet::from_ecdsa_signer(signer.clone()))
         .connect_http(reqwest::Url::parse(handle.http_endpoint().as_str()).unwrap())
         .await
         .unwrap();
@@ -1010,7 +1018,7 @@ async fn test_signed_estimate_rejects_wire_false() {
     let signer = handle.dev_wallets().next().unwrap();
     let provider = SeismicProviderBuilder::new()
         .foundry()
-        .wallet(EthereumWallet::new(signer.clone()))
+        .wallet(EthereumWallet::from_ecdsa_signer(signer.clone()))
         .connect_http(reqwest::Url::parse(handle.http_endpoint().as_str()).unwrap())
         .await
         .unwrap();
@@ -1045,7 +1053,7 @@ async fn test_txtype_precompile_via_mined_write() {
     let signer = handle.dev_wallets().next().unwrap();
     let provider = SeismicProviderBuilder::new()
         .foundry()
-        .wallet(EthereumWallet::new(signer.clone()))
+        .wallet(EthereumWallet::from_ecdsa_signer(signer.clone()))
         .connect_http(reqwest::Url::parse(handle.http_endpoint().as_str()).unwrap())
         .await
         .unwrap();
@@ -1093,12 +1101,15 @@ async fn test_txtype_precompile_via_mined_write() {
         "a mined type-74 tx must record txtype() == 74, got {recorded_seismic}"
     );
 
-    // A mined non-seismic WRITE calling record(): the node runs it as a legacy (type 0) tx, so the
-    // precompile records 0 — the point is it is NOT classified as Seismic (74).
+    // A mined non-seismic (EIP-1559) WRITE calling record(): the precompile records its type, 2 —
+    // the point is it is NOT classified as Seismic (74).
+    // An explicit gas limit: the provider estimates a transparent write through a signed-read
+    // Seismic twin, for which this probe records 74 instead of 2 and so costs less gas.
     let mut std_req = tx_builder()
         .with_from(deployer)
         .with_kind(TxKind::Call(contract))
         .with_input(record)
+        .with_gas_limit(100_000)
         .into();
     std_req.transaction_type = Some(TxEip1559::tx_type().into());
     assert!(
@@ -1118,8 +1129,8 @@ async fn test_txtype_precompile_via_mined_write() {
     assert_ne!(recorded_standard, U256::from(74), "a non-seismic tx must not record 74");
     assert_eq!(
         recorded_standard,
-        U256::from(0),
-        "a mined non-seismic tx records its executed (legacy) type 0, got {recorded_standard}"
+        U256::from(2),
+        "a mined EIP-1559 tx records its type 2, got {recorded_standard}"
     );
 }
 
@@ -1141,7 +1152,7 @@ async fn test_seismic_signed_read_flag() {
     let signer = handle.dev_wallets().next().unwrap();
     let provider = SeismicProviderBuilder::new()
         .foundry()
-        .wallet(EthereumWallet::new(signer.clone()))
+        .wallet(EthereumWallet::from_ecdsa_signer(signer.clone()))
         .connect_http(reqwest::Url::parse(handle.http_endpoint().as_str()).unwrap())
         .await
         .unwrap();
@@ -1233,4 +1244,42 @@ async fn test_seismic_signed_read_flag() {
         U256::ZERO,
         "a mined type-74 write must record signed_read == 0, got {recorded}"
     );
+}
+
+/// `seismic_getTeePublicKey` serves the 1184-byte ML-KEM-768 encapsulation key of the well-known
+/// tx-io keypair, which wallets encapsulate calldata secrets to.
+#[tokio::test(flavor = "multi_thread")]
+async fn test_seismic_tee_public_key_is_ml_kem_768() {
+    let (_api, handle) = spawn(NodeConfig::test()).await;
+    let url = handle.http_endpoint().as_str().parse().unwrap();
+    let provider = SeismicProviderBuilder::new().foundry().connect_http(url);
+    let key = provider.get_tee_pubkey().await.unwrap();
+    assert_eq!(key.len(), 1184);
+    assert_eq!(key.as_ref(), TxIoKeypair::well_known().public_key());
+}
+
+/// The ML-DSA-65 verification precompile at `0x6B` is active: `public_key ‖ signature ‖ digest`
+/// returns the word 1 for a valid signature and 0 otherwise.
+#[tokio::test(flavor = "multi_thread")]
+async fn test_seismic_pq_sig_verify_precompile() {
+    let (api, _handle) = spawn(NodeConfig::test()).await;
+    let signer = PqSigner::from_seed(&[7; 32]);
+    let digest = B256::repeat_byte(0x42);
+    let signature = signer.sign_hash(&digest);
+    let call = |digest: B256| {
+        let input =
+            [signature.public_key().as_ref(), signature.signature().as_ref(), digest.as_slice()]
+                .concat();
+        let request = TransactionRequest {
+            inner: AlloyTransactionRequest {
+                to: Some(TxKind::Call(Address::with_last_byte(0x6B))),
+                input: TransactionInput::new(input.into()),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        api.call(WithOtherFields::new(request), None, EvmOverrides::default())
+    };
+    assert_eq!(call(digest).await.unwrap().as_ref(), B256::with_last_byte(1).as_slice());
+    assert_eq!(call(B256::repeat_byte(0x43)).await.unwrap().as_ref(), B256::ZERO.as_slice());
 }

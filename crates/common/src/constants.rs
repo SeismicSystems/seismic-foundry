@@ -59,8 +59,10 @@ pub fn is_known_system_sender(sender: Address) -> bool {
 }
 
 pub fn is_impersonated_tx(tx: &AnyTxEnvelope) -> bool {
-    if let AnyTxEnvelope::Ethereum(tx) = tx {
-        return is_impersonated_sig(tx.signature(), tx.ty());
+    if let AnyTxEnvelope::Seismic(tx) = tx
+        && let Some(sig) = tx.signature().as_ecdsa()
+    {
+        return is_impersonated_sig(sig, tx.ty());
     }
     false
 }

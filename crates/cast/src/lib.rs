@@ -49,9 +49,7 @@ use tokio::signal::ctrl_c;
 use foundry_common::abi::encode_function_args_packed;
 pub use foundry_evm::*;
 
-use seismic_prelude::foundry::{
-    AnyNetwork, AnyRpcTransaction, AnyTxEnvelope, TransactionRequest, TxEnvelope,
-};
+use seismic_prelude::foundry::{AnyNetwork, AnyRpcTransaction, TransactionRequest, TxEnvelope};
 
 pub mod args;
 pub mod cmd;
@@ -809,8 +807,7 @@ impl<P: Provider<AnyNetwork>> Cast<P> {
 
         Ok(if raw {
             // also consider opstack deposit transactions
-            let either_tx = tx.try_into_either::<AnyTxEnvelope>()?;
-            let encoded = either_tx.encoded_2718();
+            let encoded = tx.0.inner.inner.inner().encoded_2718();
             format!("0x{}", hex::encode(encoded))
         } else if let Some(field) = field {
             get_pretty_tx_attr(&tx.inner(), field.as_str())
@@ -2333,9 +2330,9 @@ mod tests {
     #[test]
     fn gas_payment_shared_raw_transaction_vectors() {
         use super::SimpleCast;
-        use alloy_consensus::SignableTransaction;
         use alloy_eips::Encodable2718;
         use alloy_primitives::B256;
+        use seismic_alloy_consensus::SeismicSignedTx;
         use seismic_prelude::foundry::TxEnvelope;
 
         let fixture: serde_json::Value =
@@ -2366,7 +2363,7 @@ mod tests {
                 tx.tx().signature_hash(),
                 vector["signingHash"].as_str().unwrap().parse::<B256>().unwrap()
             );
-            assert_eq!(tx.recover_signer().unwrap(), signer);
+            assert_eq!(SeismicSignedTx::recover_signer(&tx).unwrap(), signer);
         }
         // Unknown envelopes must not become accepted just to support Seismic.
         assert!(SimpleCast::decode_raw_transaction("0x7fc0").is_err());

@@ -1060,7 +1060,7 @@ impl Inspector<EthEvmContext<&mut dyn DatabaseExt>> for Cheatcodes {
         // When the first interpreter is initialized we've circumvented the balance and gas checks,
         // so we apply our actual block data with the correct fees and all.
         if let Some(block) = self.block.take() {
-            ecx.block = block;
+            ecx.block.inner = block;
         }
         if let Some(gas_price) = self.gas_price.take() {
             ecx.tx.gas_price = gas_price;

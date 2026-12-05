@@ -42,15 +42,13 @@ pub struct EstimateArgs {
 
     /// Encrypt calldata and estimate via a signed read (raw signed tx bytes).
     ///
-    /// --seismic <SK>: use this hex-encoded private key for encryption
-    ///
-    /// --seismic: generate a random ephemeral key
+    /// --seismic: encrypt to the network's ML-KEM-768 key with a fresh secret
     ///
     /// (omit flag): perform a standard `eth_estimateGas`
     ///
     /// The seismic path estimates against the latest block; `--block` is ignored.
-    #[arg(long, value_name = "ENCRYPTION_PRIVATE_KEY")]
-    pub seismic: Option<Option<String>>,
+    #[arg(long)]
+    pub seismic: bool,
 
     #[command(subcommand)]
     command: Option<EstimateSubcommands>,
@@ -93,7 +91,7 @@ impl EstimateArgs {
 
         let config = eth.load_config()?;
         let provider = utils::get_provider(&config)?;
-        let is_seismic = seismic.is_some();
+        let is_seismic = seismic;
 
         let sender = SenderKind::from_wallet_opts(eth.wallet.clone()).await?;
         let from = sender.address();
@@ -138,20 +136,13 @@ impl EstimateArgs {
             // eth_estimateGas doesn't need gas/nonce).
             let (mut tx, _) = builder.build(sender).await?;
 
-            let encryption_sk = seismic_utils::get_or_generate_encryption_key(seismic.unwrap())?;
-            let (seismic_elements, block_gas_limit) =
-                seismic_utils::create_seismic_elements(&provider, &encryption_sk, true).await?;
             let network_pubkey = provider.get_tee_pubkey().await?;
+            let (seismic_elements, shared_secret, block_gas_limit) =
+                seismic_utils::create_seismic_elements(&provider, &network_pubkey, true).await?;
             let original_input = tx.inner.input.input().unwrap_or_default().clone();
 
             seismic_utils::prepare_seismic_fields(&mut tx, seismic_elements);
-            seismic_utils::encrypt_tx_input(
-                &mut tx,
-                &original_input,
-                &network_pubkey,
-                &encryption_sk,
-                from,
-            )?;
+            seismic_utils::encrypt_tx_input(&mut tx, &original_input, &shared_secret, from)?;
 
             // Signed reads require a fully formed tx: sign with the block gas limit
             // unless the user provided one.
@@ -159,7 +150,7 @@ impl EstimateArgs {
                 tx.set_gas_limit(block_gas_limit);
             }
 
-            let wallet = EthereumWallet::from(signer);
+            let wallet = EthereumWallet::from_ecdsa_signer(signer);
             seismic_utils::request_signed_gas_estimate(&provider, &tx, &wallet).await?
         } else {
             let (tx, _) = builder.build_raw(sender).await?;

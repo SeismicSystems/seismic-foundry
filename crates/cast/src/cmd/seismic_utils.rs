@@ -8,13 +8,11 @@ use alloy_rpc_types::BlockNumberOrTag;
 use alloy_serde::WithOtherFields;
 use clap::Args;
 use eyre::Result;
-use rand::RngCore;
-use secp256k1::{PublicKey, Secp256k1, SecretKey};
 use seismic_alloy_consensus::GasPayment;
+use seismic_crypto::pq::SharedSecret;
 use seismic_prelude::foundry::{
     AnyNetwork, EthereumWallet, InputDecryptionElements, TransactionRequest, TxSeismicElements,
 };
-use std::str::FromStr;
 
 /// Public payment selection shared by encrypted sends and calls.
 #[derive(Clone, Debug, Default, Args)]
@@ -53,16 +51,18 @@ fn parse_gas_payment(value: &str) -> Result<GasPayment, String> {
     }
 }
 
-/// Fetch the latest block and create seismic elements with a real block hash.
-/// Returns both the elements and the block gas limit (to avoid a duplicate RPC
-/// call if gas estimation is needed later).
+/// Fetch the latest block and create seismic elements with a real block hash, encapsulating a
+/// fresh ML-KEM secret to the network's tx-io key (`seismic_getTeePublicKey`).
+/// Returns the elements, the secret that encrypts the calldata and decrypts a signed-read
+/// response, and the block gas limit (to avoid a duplicate RPC call if gas estimation is needed
+/// later).
 pub async fn create_seismic_elements<P: Provider<AnyNetwork>>(
     provider: &P,
-    encryption_sk: &SecretKey,
+    network_pubkey: &[u8],
     signed_read: bool,
-) -> Result<(TxSeismicElements, u64)> {
-    let secp = Secp256k1::new();
-    let encryption_pk = PublicKey::from_secret_key(&secp, encryption_sk);
+) -> Result<(TxSeismicElements, SharedSecret, u64)> {
+    let (encapsulated_key, shared_secret) = TxSeismicElements::encapsulate(network_pubkey)
+        .map_err(|e| eyre::eyre!("Failed to encapsulate to the network key: {e}"))?;
     let encryption_nonce = U96::random();
 
     let block = provider
@@ -72,7 +72,7 @@ pub async fn create_seismic_elements<P: Provider<AnyNetwork>>(
     let header = &block.header;
 
     let elements = TxSeismicElements {
-        encryption_pubkey: encryption_pk,
+        encapsulated_key,
         encryption_nonce,
         message_version: 0,
         recent_block_hash: header.hash,
@@ -80,23 +80,7 @@ pub async fn create_seismic_elements<P: Provider<AnyNetwork>>(
         signed_read,
     };
 
-    Ok((elements, header.gas_limit()))
-}
-
-/// Parse a hex-encoded private key or generate a random one.
-pub fn get_or_generate_encryption_key(provided_key: Option<String>) -> Result<SecretKey> {
-    match provided_key {
-        Some(key_str) => {
-            SecretKey::from_str(&key_str).map_err(|e| eyre::eyre!("Invalid private key: {e}"))
-        }
-        None => {
-            let mut rng = rand::rng();
-            let mut key_bytes = [0u8; 32];
-            rng.fill_bytes(&mut key_bytes);
-            SecretKey::from_slice(&key_bytes)
-                .map_err(|e| eyre::eyre!("Failed to generate random private key: {e}"))
-        }
-    }
+    Ok((elements, shared_secret, header.gas_limit()))
 }
 
 /// Set seismic tx fields and convert EIP-1559 fees to legacy gas_price.
@@ -121,8 +105,7 @@ pub fn prepare_seismic_fields(
 pub fn encrypt_tx_input(
     tx: &mut WithOtherFields<TransactionRequest>,
     original_input: &Bytes,
-    network_pubkey: &PublicKey,
-    encryption_sk: &SecretKey,
+    shared_secret: &SharedSecret,
     sender: alloy_primitives::Address,
 ) -> Result<()> {
     if original_input.is_empty() {
@@ -134,7 +117,7 @@ pub fn encrypt_tx_input(
         .map_err(|e| eyre::eyre!("Failed to create encryption metadata: {e}"))?;
 
     let encrypted_input = metadata
-        .client_encrypt(original_input, network_pubkey, encryption_sk)
+        .client_encrypt(original_input, shared_secret)
         .map_err(|e| eyre::eyre!("Failed to encrypt input data: {e}"))?;
 
     tx.inner.input = alloy_rpc_types::TransactionInput { input: Some(encrypted_input), data: None };
@@ -147,8 +130,7 @@ pub use foundry_common::seismic::request_signed_gas_estimate;
 fn prepare_signed_gas_estimate(
     tx: &WithOtherFields<TransactionRequest>,
     block_gas_limit: u64,
-    network_pubkey: &PublicKey,
-    encryption_sk: &SecretKey,
+    shared_secret: &SharedSecret,
 ) -> Result<WithOtherFields<TransactionRequest>> {
     let mut estimate = tx.clone();
     let elements = estimate
@@ -162,7 +144,7 @@ fn prepare_signed_gas_estimate(
     estimate.set_gas_limit(block_gas_limit);
     let sender = tx.from.ok_or_else(|| eyre::eyre!("Missing sender for gas estimation"))?;
     let input = tx.inner.input.input().unwrap_or_default();
-    encrypt_tx_input(&mut estimate, input, network_pubkey, encryption_sk, sender)?;
+    encrypt_tx_input(&mut estimate, input, shared_secret, sender)?;
     Ok(estimate)
 }
 
@@ -174,11 +156,9 @@ pub async fn estimate_gas_signed<P: Provider<AnyNetwork>>(
     tx: &mut WithOtherFields<TransactionRequest>,
     wallet: &EthereumWallet,
     block_gas_limit: u64,
-    network_pubkey: &PublicKey,
-    encryption_sk: &SecretKey,
+    shared_secret: &SharedSecret,
 ) -> Result<()> {
-    let tx_for_estimate =
-        prepare_signed_gas_estimate(tx, block_gas_limit, network_pubkey, encryption_sk)?;
+    let tx_for_estimate = prepare_signed_gas_estimate(tx, block_gas_limit, shared_secret)?;
 
     match request_signed_gas_estimate(provider, &tx_for_estimate, wallet).await {
         Ok(gas_limit) => tx.set_gas_limit(gas_limit),
@@ -200,6 +180,7 @@ mod tests {
     use alloy_provider::ProviderBuilder;
     use alloy_signer_local::PrivateKeySigner;
     use alloy_transport::mock::Asserter;
+    use seismic_crypto::pq::TxIoKeypair;
 
     const BLOCK_GAS_LIMIT: u64 = 30_000_000;
 
@@ -244,14 +225,20 @@ mod tests {
         }
     }
 
+    /// The network's tx-io keypair and a secret encapsulated to it.
+    fn network_and_secret() -> (TxIoKeypair, Bytes, SharedSecret) {
+        let network = TxIoKeypair::from_seed(&[2; 64]);
+        let (encapsulated_key, shared_secret) =
+            TxSeismicElements::encapsulate(network.public_key()).unwrap();
+        (network, encapsulated_key, shared_secret)
+    }
+
     #[test]
     fn gas_payment_survives_estimation_without_changing_aad() {
-        let encryption_sk = SecretKey::from_slice(&[1; 32]).unwrap();
-        let network_sk = SecretKey::from_slice(&[2; 32]).unwrap();
-        let network_pk = PublicKey::from_secret_key(&Secp256k1::new(), &network_sk);
+        let (_, encapsulated_key, shared_secret) = network_and_secret();
         let sender = Address::repeat_byte(0x11);
         let input = Bytes::from_static(b"calldata");
-        let original = plaintext_write(sender, input.clone());
+        let original = plaintext_write(sender, input.clone(), encapsulated_key);
         let mut ciphertext = None;
 
         for payment in
@@ -261,14 +248,13 @@ mod tests {
             write.gas_payment = payment;
             assert_eq!(write.metadata(sender).unwrap(), original.metadata(sender).unwrap());
             let estimate =
-                prepare_signed_gas_estimate(&write, BLOCK_GAS_LIMIT, &network_pk, &encryption_sk)
-                    .unwrap();
+                prepare_signed_gas_estimate(&write, BLOCK_GAS_LIMIT, &shared_secret).unwrap();
             assert_eq!(estimate.gas_payment, payment);
             assert_eq!(write.gas_payment, payment);
             assert!(estimate.seismic_elements.as_ref().unwrap().signed_read);
             assert!(!write.seismic_elements.as_ref().unwrap().signed_read);
             write.set_gas_limit(50_000);
-            encrypt_tx_input(&mut write, &input, &network_pk, &encryption_sk, sender).unwrap();
+            encrypt_tx_input(&mut write, &input, &shared_secret, sender).unwrap();
             assert_eq!(write.gas_payment, payment);
             assert_eq!(write.gas_limit(), Some(50_000));
             let encrypted = write.inner.input.input().unwrap().clone();
@@ -280,7 +266,11 @@ mod tests {
         }
     }
 
-    fn plaintext_write(sender: Address, input: Bytes) -> WithOtherFields<TransactionRequest> {
+    fn plaintext_write(
+        sender: Address,
+        input: Bytes,
+        encapsulated_key: Bytes,
+    ) -> WithOtherFields<TransactionRequest> {
         let mut tx = WithOtherFields::<TransactionRequest>::default();
         tx.set_from(sender);
         tx.set_chain_id(5124);
@@ -289,11 +279,10 @@ mod tests {
         tx.set_value(U256::from(123));
         tx.set_gas_price(1_000_000_000);
         TransactionBuilder::set_input(&mut tx, input);
-        let encryption_sk = SecretKey::from_slice(&[1; 32]).unwrap();
         prepare_seismic_fields(
             &mut tx,
             TxSeismicElements {
-                encryption_pubkey: PublicKey::from_secret_key(&Secp256k1::new(), &encryption_sk),
+                encapsulated_key,
                 encryption_nonce: U96::from(42),
                 recent_block_hash: B256::repeat_byte(0x33),
                 expires_at_block: 100,
@@ -306,24 +295,18 @@ mod tests {
 
     #[test]
     fn test_seismic_gas_estimate_separates_read_and_write_encryption() {
-        let encryption_sk = SecretKey::from_slice(&[1; 32]).unwrap();
-        let network_sk = SecretKey::from_slice(&[2; 32]).unwrap();
-        let network_pk = PublicKey::from_secret_key(&Secp256k1::new(), &network_sk);
+        let (network, encapsulated_key, shared_secret) = network_and_secret();
+        let network_sk = network.secret_key();
         let sender = Address::repeat_byte(0x11);
 
         // Cover ordinary calls, contract creation, and empty-calldata transfers.
         for to in [TxKind::Call(Address::repeat_byte(0x22)), TxKind::Create] {
             for input in [Bytes::from_static(b"calldata"), Bytes::new()] {
-                let mut write = plaintext_write(sender, input.clone());
+                let mut write = plaintext_write(sender, input.clone(), encapsulated_key.clone());
                 write.set_kind(to);
                 let original = write.clone();
-                let estimate = prepare_signed_gas_estimate(
-                    &write,
-                    BLOCK_GAS_LIMIT,
-                    &network_pk,
-                    &encryption_sk,
-                )
-                .unwrap();
+                let estimate =
+                    prepare_signed_gas_estimate(&write, BLOCK_GAS_LIMIT, &shared_secret).unwrap();
 
                 assert_eq!(write, original);
                 assert_eq!(estimate.gas_limit(), Some(BLOCK_GAS_LIMIT));
@@ -343,17 +326,17 @@ mod tests {
 
                 let read_input = estimate.inner.input.input().unwrap();
                 assert_eq!(
-                    read_metadata.decrypt_request(&network_sk, read_input).unwrap(),
+                    read_metadata.decrypt_request(network_sk, read_input).unwrap(),
                     input.as_ref(),
                 );
 
                 // This is the send path: only after estimation do we encrypt the write.
                 write.set_gas_limit(50_000);
-                encrypt_tx_input(&mut write, &input, &network_pk, &encryption_sk, sender).unwrap();
+                encrypt_tx_input(&mut write, &input, &shared_secret, sender).unwrap();
                 assert_eq!(write.metadata(sender).unwrap(), write_metadata);
                 let write_input = write.inner.input.input().unwrap();
                 assert_eq!(
-                    write_metadata.decrypt_request(&network_sk, write_input).unwrap(),
+                    write_metadata.decrypt_request(network_sk, write_input).unwrap(),
                     input.as_ref(),
                 );
                 if !input.is_empty() {
@@ -361,7 +344,7 @@ mod tests {
                     // Merely flipping the flag after encryption must not authenticate.
                     let mut wrong_metadata = read_metadata;
                     wrong_metadata.seismic_elements.signed_read = false;
-                    assert!(wrong_metadata.decrypt_request(&network_sk, read_input).is_err());
+                    assert!(wrong_metadata.decrypt_request(network_sk, read_input).is_err());
                 }
             }
         }
@@ -369,12 +352,10 @@ mod tests {
 
     #[tokio::test]
     async fn test_seismic_gas_estimate_only_updates_write_gas() {
-        let encryption_sk = SecretKey::from_slice(&[1; 32]).unwrap();
-        let network_sk = SecretKey::from_slice(&[2; 32]).unwrap();
-        let network_pk = PublicKey::from_secret_key(&Secp256k1::new(), &network_sk);
+        let (_, encapsulated_key, shared_secret) = network_and_secret();
         let signer = PrivateKeySigner::random();
         let sender = signer.address();
-        let wallet = EthereumWallet::from(signer);
+        let wallet = EthereumWallet::from_ecdsa_signer(signer);
 
         for succeeds in [true, false] {
             let asserter = Asserter::new();
@@ -385,20 +366,14 @@ mod tests {
             }
             let provider = ProviderBuilder::<_, _, AnyNetwork>::default()
                 .connect_mocked_client(asserter.clone());
-            let mut tx = plaintext_write(sender, Bytes::from_static(b"calldata"));
+            let mut tx =
+                plaintext_write(sender, Bytes::from_static(b"calldata"), encapsulated_key.clone());
             let mut expected = tx.clone();
             expected.set_gas_limit(if succeeds { 50_000 } else { BLOCK_GAS_LIMIT });
 
-            estimate_gas_signed(
-                &provider,
-                &mut tx,
-                &wallet,
-                BLOCK_GAS_LIMIT,
-                &network_pk,
-                &encryption_sk,
-            )
-            .await
-            .unwrap();
+            estimate_gas_signed(&provider, &mut tx, &wallet, BLOCK_GAS_LIMIT, &shared_secret)
+                .await
+                .unwrap();
 
             assert_eq!(tx, expected);
             assert!(asserter.read_q().is_empty(), "estimate must reach the RPC transport");
