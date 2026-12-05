@@ -5,6 +5,7 @@ use revm::{
 };
 
 use crate::EvmEnv;
+use alloy_seismic_evm::SeismicBlockEnv;
 use seismic_prelude::foundry::{CfgEnv, SpecId, TxEnv};
 
 /// Helper container type for [`EvmEnv`] and [`TxEnv`].
@@ -73,10 +74,10 @@ impl AsEnvMut for Env {
 }
 
 impl<DB: Database, J: JournalTr<Database = DB>, C> AsEnvMut
-    for Context<BlockEnv, TxEnv, CfgEnv, DB, J, C>
+    for Context<SeismicBlockEnv, TxEnv, CfgEnv, DB, J, C>
 {
     fn as_env_mut(&mut self) -> EnvMut<'_> {
-        EnvMut { block: &mut self.block, cfg: &mut self.cfg, tx: &mut self.tx }
+        EnvMut { block: &mut self.block.inner, cfg: &mut self.cfg, tx: &mut self.tx }
     }
 }
 
@@ -89,7 +90,7 @@ pub trait ContextExt {
 }
 
 impl<DB: Database, C> ContextExt
-    for Context<BlockEnv, TxEnv, CfgEnv, DB, Journal<DB, JournalEntry>, C>
+    for Context<SeismicBlockEnv, TxEnv, CfgEnv, DB, Journal<DB, JournalEntry>, C>
 {
     type DB = DB;
 
@@ -99,7 +100,7 @@ impl<DB: Database, C> ContextExt
         (
             &mut self.journaled_state.database,
             &mut self.journaled_state.inner,
-            EnvMut { block: &mut self.block, cfg: &mut self.cfg, tx: &mut self.tx },
+            EnvMut { block: &mut self.block.inner, cfg: &mut self.cfg, tx: &mut self.tx },
         )
     }
 }

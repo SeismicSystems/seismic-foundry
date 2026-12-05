@@ -264,7 +264,7 @@ async fn can_correctly_estimate_blob_gas_with_recommended_fillers_with_signer() 
     let (_api, handle) = spawn(node_config).await;
 
     let signer = handle.dev_wallets().next().unwrap();
-    let wallet: EthereumWallet = signer.clone().into();
+    let wallet = EthereumWallet::from_ecdsa_signer(signer.clone());
 
     let provider = http_provider_with_signer(&handle.http_endpoint(), wallet);
 

@@ -3182,7 +3182,7 @@ async fn deploy_contract_with_private_storage(handle: &anvil::NodeHandle) -> (Ad
     let signer = handle.dev_wallets().next().unwrap();
     let provider = SeismicProviderBuilder::new()
         .foundry()
-        .wallet(EthereumWallet::new(signer.clone()))
+        .wallet(EthereumWallet::from_ecdsa_signer(signer.clone()))
         .connect_http(reqwest::Url::parse(handle.http_endpoint().as_str()).unwrap())
         .await
         .unwrap();

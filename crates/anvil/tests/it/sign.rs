@@ -315,7 +315,10 @@ async fn can_sign_transaction() {
 async fn rejects_different_chain_id() {
     let (_api, handle) = spawn(NodeConfig::test()).await;
     let wallet = handle.dev_wallets().next().unwrap().with_chain_id(Some(1));
-    let provider = http_provider_with_signer(&handle.http_endpoint(), EthereumWallet::from(wallet));
+    let provider = http_provider_with_signer(
+        &handle.http_endpoint(),
+        EthereumWallet::from_ecdsa_signer(wallet),
+    );
 
     let tx = TransactionRequest::default().to(Address::random()).value(U256::from(100));
     let tx = WithOtherFields::new(tx.into());
@@ -333,7 +336,10 @@ async fn rejects_invalid_chain_id() {
     let (_api, handle) = spawn(NodeConfig::test()).await;
     let wallet = handle.dev_wallets().next().unwrap();
     let wallet = wallet.with_chain_id(Some(99u64));
-    let provider = http_provider_with_signer(&handle.http_endpoint(), EthereumWallet::from(wallet));
+    let provider = http_provider_with_signer(
+        &handle.http_endpoint(),
+        EthereumWallet::from_ecdsa_signer(wallet),
+    );
     let tx = TransactionRequest::default().to(Address::random()).value(U256::from(100u64));
     let tx = WithOtherFields::new(tx.into());
     let res = provider.send_transaction(tx).await;

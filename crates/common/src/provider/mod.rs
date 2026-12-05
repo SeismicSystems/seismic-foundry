@@ -27,6 +27,7 @@ use std::{
 };
 use url::ParseError;
 
+use seismic_alloy_network::fillers::CalldataEncryption;
 use seismic_prelude::foundry::{AnyNetwork, EthereumWallet, GasFiller};
 
 /// The assumed block time for unknown chains.
@@ -54,6 +55,10 @@ pub type SignedFillerChain<N = AnyNetwork> = JoinFill<
 >;
 
 /// Build the signed filler chain with the given wallet and RPC URL.
+///
+/// These providers send transparent transactions only (scast and sforge encrypt Seismic
+/// transactions themselves), so the gas filler holds no ML-KEM key: it estimates a write by
+/// signing the write itself, as it does for a node without ML-KEM calldata encryption.
 pub fn signed_filler_chain(wallet: EthereumWallet, rpc_url: reqwest::Url) -> SignedFillerChain {
     JoinFill::new(
         JoinFill::new(
@@ -66,7 +71,7 @@ pub fn signed_filler_chain(wallet: EthereumWallet, rpc_url: reqwest::Url) -> Sig
             ),
             BlobGasFiller,
         ),
-        GasFiller::new(rpc_url, wallet),
+        GasFiller::new(rpc_url, wallet).with_encryption(CalldataEncryption::for_tee_pubkey(&[])),
     )
 }
 

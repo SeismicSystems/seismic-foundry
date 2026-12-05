@@ -26,8 +26,6 @@ use foundry_common::{
 use foundry_config::Config;
 use futures::{StreamExt, future::join_all};
 use itertools::Itertools;
-use rand::RngCore;
-use secp256k1::{PublicKey, Secp256k1, SecretKey};
 use std::{cmp::Ordering, sync::Arc};
 
 use seismic_prelude::foundry::{
@@ -111,27 +109,20 @@ fn type_contains_shielded(ty: &str) -> bool {
 /// Encrypts the calldata of a transaction and converts it to a TxSeismic (type 0x4a).
 ///
 /// This is used when a transaction targets a function with shielded type parameters.
-/// The calldata is encrypted using ECDH with the network's TEE public key.
+/// The calldata is encrypted with a fresh secret encapsulated (ML-KEM-768) to the network's TEE
+/// public key.
 fn encrypt_transaction_for_seismic(
     tx: &mut WithOtherFields<TransactionRequest>,
-    network_pubkey: &PublicKey,
+    network_pubkey: &[u8],
     recent_block_hash: alloy_primitives::B256,
     recent_block_number: u64,
 ) -> Result<()> {
-    // Generate a random ephemeral encryption keypair
-    let secp = Secp256k1::new();
-    let encryption_sk = {
-        let mut rng = rand::rng();
-        let mut key_bytes = [0u8; 32];
-        rng.fill_bytes(&mut key_bytes);
-        SecretKey::from_slice(&key_bytes)
-            .map_err(|e| eyre::eyre!("Failed to generate encryption key: {}", e))?
-    };
-    let encryption_pk = PublicKey::from_secret_key(&secp, &encryption_sk);
+    let (encapsulated_key, shared_secret) = TxSeismicElements::encapsulate(network_pubkey)
+        .map_err(|e| eyre::eyre!("Failed to encapsulate to the network key: {}", e))?;
     let encryption_nonce = U96::random();
 
     let seismic_elements = TxSeismicElements {
-        encryption_pubkey: encryption_pk,
+        encapsulated_key,
         encryption_nonce,
         message_version: 0,
         recent_block_hash,
@@ -158,7 +149,7 @@ fn encrypt_transaction_for_seismic(
 
     // Encrypt the calldata
     let encrypted_input = seismic_elements
-        .client_encrypt(&original_input, network_pubkey, &encryption_sk, &metadata)
+        .client_encrypt(&original_input, &shared_secret, &metadata)
         .map_err(|e| eyre::eyre!("Failed to encrypt calldata for seismic tx: {}", e))?;
 
     // Set encrypted input
@@ -416,7 +407,7 @@ impl BundledState {
 
             let signers = signers
                 .into_iter()
-                .map(|(addr, signer)| (addr, EthereumWallet::new(signer)))
+                .map(|(addr, signer)| (addr, EthereumWallet::from_ecdsa_signer(signer)))
                 .collect();
 
             SendTransactionsKind::Raw(signers)
