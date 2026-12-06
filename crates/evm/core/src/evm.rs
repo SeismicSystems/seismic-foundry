@@ -12,6 +12,7 @@ use alloy_evm::{
     precompiles::{DynPrecompile, PrecompileInput},
 };
 use alloy_primitives::{Address, Bytes, U256};
+use alloy_seismic_evm::SeismicBlockEnv;
 use foundry_fork_db::DatabaseError;
 use revm::{
     Context, Journal,
@@ -50,7 +51,7 @@ pub fn new_evm_with_inspector<'i, 'db, I: InspectorExt + Sized>(
             journal.set_spec_id(env.evm_env.cfg_env.spec.into_eth_spec());
             journal
         },
-        block: env.evm_env.block_env,
+        block: env.evm_env.block_env.into(),
         cfg: env.evm_env.cfg_env,
         tx: env.tx,
         chain: SeismicChain::with_random_rng_key(),
@@ -188,9 +189,10 @@ impl<'db, I: InspectorExt> Evm for FoundryEvm<'db, I> {
     type HaltReason = HaltReason;
     type Spec = SpecId;
     type Tx = TxEnv;
+    type BlockEnv = SeismicBlockEnv;
 
     fn block(&self) -> &BlockEnv {
-        &self.inner.ctx_ref().block
+        &self.inner.ctx_ref().block.inner
     }
 
     fn chain_id(&self) -> u64 {
@@ -258,7 +260,7 @@ impl<'db, I: InspectorExt> Evm for FoundryEvm<'db, I> {
         unimplemented!()
     }
 
-    fn finish(self) -> (Self::DB, EvmEnv<Self::Spec>)
+    fn finish(self) -> (Self::DB, EvmEnv<Self::Spec, Self::BlockEnv>)
     where
         Self: Sized,
     {
@@ -270,7 +272,7 @@ impl<'db, I: InspectorExt> Evm for FoundryEvm<'db, I> {
 
 impl<'db, I: InspectorExt> Deref for FoundryEvm<'db, I> {
     type Target = Context<
-        BlockEnv,
+        SeismicBlockEnv,
         TxEnv,
         CfgEnv,
         &'db mut dyn DatabaseExt,

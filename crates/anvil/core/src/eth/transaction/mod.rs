@@ -1,7 +1,7 @@
 //! Transaction related types
 use alloy_consensus::{
-    EthereumTxEnvelope, Receipt, ReceiptEnvelope, ReceiptWithBloom, Signed, Transaction, TxEip1559,
-    TxEip2930, TxLegacy, TxReceipt, Typed2718,
+    Receipt, ReceiptEnvelope, ReceiptWithBloom, Signed, Transaction, TxEip1559, TxEip2930,
+    TxLegacy, TxReceipt, Typed2718,
     transaction::{
         Recovered, TxEip7702,
         eip4844::{TxEip4844, TxEip4844Variant, TxEip4844WithSidecar},
@@ -28,7 +28,8 @@ use std::{
 
 use alloy_eips::{Decodable2718, Encodable2718, eip2718::Eip2718Error};
 use alloy_evm::tx::gas_payment_to_env;
-use seismic_alloy_consensus::GasPayment;
+use seismic_alloy_consensus::{GasPayment, SeismicSignature, SeismicSigned, SeismicSignedTx};
+use seismic_crypto::pq::TxIoKeypair;
 use seismic_prelude::foundry::{
     AnyRpcTransaction, AnyTransactionReceipt, AnyTxEnvelope, Decodable712, Eip712Result,
     OpTransaction, RpcTransaction, SEISMIC_TX_TYPE_ID, TransactionReceipt, TransactionRequest,
@@ -107,27 +108,18 @@ pub fn transaction_request_to_typed(
     }
 
     if transaction_type == Some(SEISMIC_TX_TYPE_ID) {
-        match seismic_elements {
-            Some(seismic_elements) => {
-                let tx = TxSeismic {
-                    nonce: nonce.unwrap_or_default(),
-                    gas_price: gas_price.unwrap_or_default(),
-                    gas_limit: gas.unwrap_or_default() as u64,
-                    gas_payment,
-                    to: to.unwrap_or_default(),
-                    value: value.unwrap_or_default(),
-                    chain_id: chain_id.unwrap_or_default(),
-                    input: input.input.unwrap_or_default(),
-                    seismic_elements,
-                    authorization_list: authorization_list.unwrap_or_default(),
-                };
-                return Some(TypedTransactionRequest::Seismic(tx));
-            }
-            None => {
-                // TODO: return none afterwards
-                panic!("Seismic transaction must have seismic elements");
-            }
-        }
+        return Some(TypedTransactionRequest::Seismic(TxSeismic {
+            nonce: nonce.unwrap_or_default(),
+            gas_price: gas_price.unwrap_or_default(),
+            gas_limit: gas.unwrap_or_default(),
+            gas_payment,
+            to: to.unwrap_or_default(),
+            value: value.unwrap_or_default(),
+            chain_id: chain_id.unwrap_or_default(),
+            input: input.into_input().unwrap_or_default(),
+            seismic_elements: seismic_elements?,
+            authorization_list: authorization_list.unwrap_or_default(),
+        }));
     }
 
     // EIP7702
@@ -684,7 +676,7 @@ impl PendingTransaction {
                     gas_payment,
                 } = &tx.tx();
 
-                let tx_io_sk = seismic_crypto::well_known_tx_io_keypair().secret_key();
+                let tx_io = TxIoKeypair::well_known();
                 let tx_metadata = tx.tx().tx_metadata(caller);
                 OpTransaction::new(TxEnv {
                     caller,
@@ -692,7 +684,7 @@ impl PendingTransaction {
                     // these two have already been validated in TransactionValidator,
                     // so we simply unwrap here
                     data: seismic_elements
-                        .decrypt_request(&tx_io_sk, &input, &tx_metadata)
+                        .decrypt_request(tx_io.secret_key(), input, &tx_metadata)
                         .expect("failed to decrypt ciphertext")
                         .into(),
                     chain_id: Some(*chain_id),
@@ -722,9 +714,9 @@ pub enum TypedTransaction {
     /// Legacy transaction type
     Legacy(Signed<TxLegacy>),
     /// EIP-2930 transaction
-    EIP2930(Signed<TxEip2930>),
+    EIP2930(SeismicSigned<TxEip2930>),
     /// EIP-1559 transaction
-    EIP1559(Signed<TxEip1559>),
+    EIP1559(SeismicSigned<TxEip1559>),
     /// EIP-4844 transaction
     EIP4844(Signed<TxEip4844Variant>),
     /// EIP-7702 transaction
@@ -732,7 +724,7 @@ pub enum TypedTransaction {
     /// op-stack deposit transaction
     Deposit(TxDeposit),
     /// Seismic transaction
-    Seismic(Signed<TxSeismic>),
+    Seismic(SeismicSigned<TxSeismic>),
 }
 
 impl TryFrom<TypedTransaction> for TransactionRequest {
@@ -741,32 +733,28 @@ impl TryFrom<TypedTransaction> for TransactionRequest {
     fn try_from(value: TypedTransaction) -> Result<Self, Self::Error> {
         let from =
             value.recover().map_err(|_| ConversionError::Custom("InvalidSignature".to_string()))?;
-        let essentials = value.essentials();
-        let tx_type = value.r#type();
-        let gas_payment = match &value {
-            TypedTransaction::Seismic(tx) => tx.tx().gas_payment,
-            _ => GasPayment::Auto,
-        };
-
-        Ok(Self {
-            inner: AlloyTransactionRequest {
-                from: Some(from),
-                to: Some(value.kind()),
-                gas_price: essentials.gas_price,
-                max_fee_per_gas: essentials.max_fee_per_gas,
-                max_priority_fee_per_gas: essentials.max_priority_fee_per_gas,
-                max_fee_per_blob_gas: essentials.max_fee_per_blob_gas,
-                gas: Some(essentials.gas_limit),
-                value: Some(essentials.value),
-                input: essentials.input.into(),
-                nonce: Some(essentials.nonce),
-                chain_id: essentials.chain_id,
-                transaction_type: tx_type,
+        let mut request: Self = match value {
+            TypedTransaction::Legacy(tx) => tx.into_parts().0.into(),
+            TypedTransaction::EIP2930(tx) => SeismicSignedTx::into_parts(tx).0.into(),
+            TypedTransaction::EIP1559(tx) => SeismicSignedTx::into_parts(tx).0.into(),
+            TypedTransaction::EIP7702(tx) => tx.into_parts().0.into(),
+            TypedTransaction::EIP4844(tx) => tx.into_parts().0.into(),
+            TypedTransaction::Seismic(tx) => SeismicSignedTx::into_parts(tx).0.into(),
+            TypedTransaction::Deposit(tx) => AlloyTransactionRequest {
+                chain_id: tx.chain_id(),
+                to: Some(tx.to),
+                value: Some(tx.value),
+                input: tx.input.into(),
+                gas: Some(tx.gas_limit),
+                nonce: Some(0),
+                gas_price: Some(0),
+                transaction_type: Some(DEPOSIT_TX_TYPE_ID),
                 ..Default::default()
-            },
-            seismic_elements: value.seismic_elements(),
-            gas_payment,
-        })
+            }
+            .into(),
+        };
+        request.inner.from = Some(from);
+        Ok(request)
     }
 }
 
@@ -776,14 +764,7 @@ impl TryFrom<AnyRpcTransaction> for TypedTransaction {
     fn try_from(value: AnyRpcTransaction) -> Result<Self, Self::Error> {
         let WithOtherFields { inner, .. } = value.0;
         match inner.inner.into_inner() {
-            AnyTxEnvelope::Ethereum(eth_tx) => match eth_tx {
-                EthereumTxEnvelope::Legacy(tx) => Ok(TypedTransaction::Legacy(tx)),
-                EthereumTxEnvelope::Eip2930(tx) => Ok(TypedTransaction::EIP2930(tx)),
-                EthereumTxEnvelope::Eip1559(tx) => Ok(TypedTransaction::EIP1559(tx)),
-                EthereumTxEnvelope::Eip4844(tx) => Ok(TypedTransaction::EIP4844(tx)),
-                EthereumTxEnvelope::Eip7702(tx) => Ok(TypedTransaction::EIP7702(tx)),
-            },
-            AnyTxEnvelope::Seismic(tx) => Ok(TypedTransaction::Seismic(tx)),
+            AnyTxEnvelope::Seismic(tx) => Ok(tx.into()),
             AnyTxEnvelope::Unknown(_) => Err(ConversionError::Custom("UnknownTxType".to_string())),
         }
     }
@@ -1087,11 +1068,18 @@ impl TypedTransaction {
 
     /// Recovers the Ethereum address which was used to sign the transaction.
     pub fn recover(&self) -> Result<Address, alloy_primitives::SignatureError> {
+        // ML-DSA-65 transaction signatures are not admitted yet.
+        if self.seismic_signature().is_pq() {
+            return Err(alloy_primitives::SignatureError::FromBytes(
+                "post-quantum signatures are not supported",
+            ));
+        }
+        let recovery_error = |_| alloy_primitives::SignatureError::FromBytes("invalid signature");
         match self {
-            Self::Seismic(tx) => tx.recover_signer(),
+            Self::Seismic(tx) => SeismicSignedTx::recover_signer(tx).map_err(recovery_error),
             Self::Legacy(tx) => tx.recover_signer(),
-            Self::EIP2930(tx) => tx.recover_signer(),
-            Self::EIP1559(tx) => tx.recover_signer(),
+            Self::EIP2930(tx) => SeismicSignedTx::recover_signer(tx).map_err(recovery_error),
+            Self::EIP1559(tx) => SeismicSignedTx::recover_signer(tx).map_err(recovery_error),
             Self::EIP4844(tx) => tx.recover_signer(),
             Self::EIP7702(tx) => tx.recover_signer(),
             Self::Deposit(tx) => Ok(tx.from),
@@ -1116,12 +1104,11 @@ impl TypedTransaction {
         self.kind().to().copied()
     }
 
-    /// Returns the Signature of the transaction
+    /// Returns the ECDSA Signature of the transaction, or the zero signature an
+    /// Ethereum-compatible RPC response shows for an ML-DSA-65 one.
     pub fn signature(&self) -> Signature {
         match self {
             Self::Legacy(tx) => *tx.signature(),
-            Self::EIP2930(tx) => *tx.signature(),
-            Self::EIP1559(tx) => *tx.signature(),
             Self::EIP4844(tx) => *tx.signature(),
             Self::EIP7702(tx) => *tx.signature(),
             Self::Deposit(_) => Signature::from_scalars_and_parity(
@@ -1129,12 +1116,27 @@ impl TypedTransaction {
                 B256::with_last_byte(1),
                 false,
             ),
-            Self::Seismic(tx) => *tx.signature(),
+            Self::EIP2930(_) | Self::EIP1559(_) | Self::Seismic(_) => {
+                match self.seismic_signature() {
+                    SeismicSignature::Ecdsa(sig) => sig,
+                    SeismicSignature::MlDsa65(_) => Signature::new(U256::ZERO, U256::ZERO, false),
+                }
+            }
+        }
+    }
+
+    /// Returns the signature of the transaction, ECDSA or ML-DSA-65.
+    pub fn seismic_signature(&self) -> SeismicSignature {
+        match self {
+            Self::EIP2930(tx) => tx.signature().clone(),
+            Self::EIP1559(tx) => tx.signature().clone(),
+            Self::Seismic(tx) => tx.signature().clone(),
+            _ => SeismicSignature::Ecdsa(self.signature()),
         }
     }
 
     /// If this is a seismic transaction, return it
-    pub fn seismic(self) -> Option<Signed<TxSeismic>> {
+    pub fn seismic(self) -> Option<SeismicSigned<TxSeismic>> {
         match self {
             Self::Seismic(tx) => Some(tx),
             _ => None,
@@ -1143,7 +1145,7 @@ impl TypedTransaction {
 
     pub fn seismic_elements(&self) -> Option<TxSeismicElements> {
         match self {
-            Self::Seismic(tx) => Some(tx.tx().seismic_elements),
+            Self::Seismic(tx) => Some(tx.tx().seismic_elements.clone()),
             _ => None,
         }
     }
@@ -1226,7 +1228,7 @@ impl TypedTransaction {
         reject_signed_reads: bool,
     ) -> Result<Self, Eip2718Error> {
         if ty == SEISMIC_TX_TYPE_ID {
-            let tx = Signed::<TxSeismic>::rlp_decode(buf)?;
+            let tx = <SeismicSigned<TxSeismic> as SeismicSignedTx<_>>::rlp_decode(buf)?;
             if reject_signed_reads && tx.tx().seismic_elements.signed_read {
                 return Err(alloy_rlp::Error::Custom(
                     "signed-read seismic transactions cannot appear in blocks or the mempool",
@@ -1762,8 +1764,51 @@ mod tests {
         b256,
         hex::{self, FromHex},
     };
-    use seismic_crypto::well_known_tx_io_keypair;
     use std::str::FromStr;
+
+    /// A fresh ML-KEM-768 encapsulation to sanvil's well-known tx-io key, and its secret.
+    fn encapsulate_to_sanvil() -> (Bytes, seismic_crypto::pq::SharedSecret) {
+        TxSeismicElements::encapsulate(TxIoKeypair::well_known().public_key()).unwrap()
+    }
+
+    fn sign_ecdsa(hash: B256) -> SeismicSignature {
+        SeismicSignature::Ecdsa(
+            alloy_consensus::crypto::secp256k1::sign_message(
+                b256!("ac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80"),
+                hash,
+            )
+            .unwrap(),
+        )
+    }
+
+    /// Calldata a client encrypts to sanvil's ML-KEM-768 key is what the EVM executes.
+    #[test]
+    fn ml_kem_calldata_round_trip() {
+        let (encapsulated_key, shared_secret) = encapsulate_to_sanvil();
+        assert_eq!(encapsulated_key.len(), TxSeismicElements::ENCAPSULATED_KEY_LEN);
+        let sender = Address::from_str("0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266").unwrap();
+        let plaintext = Bytes::from_static(b"shielded calldata");
+        let mut tx = TxSeismic {
+            chain_id: 31337,
+            gas_limit: 100_000,
+            gas_price: 1,
+            to: TxKind::Call(Address::repeat_byte(0x33)),
+            seismic_elements: TxSeismicElements {
+                encapsulated_key,
+                encryption_nonce: U96::from(7),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        tx.input = tx.tx_metadata(sender).client_encrypt(&plaintext, &shared_secret).unwrap();
+        assert_ne!(tx.input, plaintext);
+
+        let signature = sign_ecdsa(tx.signature_hash());
+        let pending =
+            PendingTransaction::new(TypedTransaction::Seismic(tx.into_signed(signature))).unwrap();
+        assert_eq!(*pending.sender(), sender);
+        assert_eq!(pending.to_revm_tx_env().base.data, plaintext);
+    }
 
     // <https://github.com/foundry-rs/foundry/issues/10852>
     #[test]
@@ -2019,7 +2064,7 @@ mod tests {
                     ..Default::default()
                 },
                 seismic_elements: Some(TxSeismicElements {
-                    encryption_pubkey: well_known_tx_io_keypair().public_key(),
+                    encapsulated_key: encapsulate_to_sanvil().0,
                     signed_read: true,
                     ..Default::default()
                 }),
@@ -2031,11 +2076,7 @@ mod tests {
                 panic!("expected Seismic request")
             };
             assert_eq!(tx.gas_payment, payment);
-            let signature = alloy_consensus::crypto::secp256k1::sign_message(
-                b256!("ac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80"),
-                tx.signature_hash(),
-            )
-            .unwrap();
+            let signature = sign_ecdsa(tx.signature_hash());
             let signed = TypedTransaction::Seismic(tx.into_signed(signature));
             let env = PendingTransaction::new(signed.clone()).unwrap().to_revm_tx_env();
             assert_eq!(env.gas_payment, gas_payment_to_env(payment));
@@ -2063,7 +2104,8 @@ mod tests {
 
     #[test]
     fn test_seismic_tx_encoding() {
-        // mirrors values in seismic-viem-tests/testSeismicTxEncoding
+        // mirrors values in seismic-viem-tests/testSeismicTxEncoding, with an ML-KEM-768
+        // encapsulated key in place of the former ECDH public key
         let _decrypted_input = Bytes::from_str("0xfc3c2cf4943c327f19af0efaf3b07201f608dd5c8e3954399a919b72588d3872b6819ac3d13d3656cbb38833a39ffd1e73963196a1ddfa9e4a5d595fdbebb875").unwrap();
         let encrypted_input = Bytes::from_str("0xbf645e68de8096b62950fac2d5bceb71ab1a085aed2e973a8b4f961ca77209f99116130edecd27c39fc62e1b3c05ff42d9e4382f987fc55c2011f8e4f2e66204e17174e9d2756bb20f4cdfe48bd5d237").unwrap();
         let orig_decoded_tx = TxSeismic {
@@ -2075,7 +2117,7 @@ mod tests {
             to: Address::from_str("d3e8763675e4c425df46cc3b5c0f6cbdac396046").unwrap().into(),
             value: U256::from(1000000000000000u64),
             seismic_elements: TxSeismicElements {
-                encryption_pubkey: well_known_tx_io_keypair().public_key(),
+                encapsulated_key: encapsulate_to_sanvil().0,
                 encryption_nonce: U96::from_str("0x46a2b6020bba77fcb1e676a6").unwrap(),
                 message_version: 0,
                 recent_block_hash: FixedBytes::<32>::from_hex(
@@ -2090,14 +2132,10 @@ mod tests {
         };
 
         // The mandatory selector changes the signing hash; sign the current layout.
-        let signature = alloy_consensus::crypto::secp256k1::sign_message(
-            b256!("ac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80"),
-            orig_decoded_tx.signature_hash(),
-        )
-        .unwrap();
-        let signed_tx: Signed<TxSeismic> = orig_decoded_tx.into_signed(signature);
+        let signature = sign_ecdsa(orig_decoded_tx.signature_hash());
+        let signed_tx: SeismicSigned<TxSeismic> = orig_decoded_tx.into_signed(signature);
 
-        let signer = signed_tx.recover_signer().unwrap();
+        let signer = SeismicSignedTx::recover_signer(&signed_tx).unwrap();
         let expected_signer =
             Address::from_str("0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266").unwrap();
         assert_eq!(signer, expected_signer);
@@ -2127,7 +2165,7 @@ mod tests {
             value: U256::ZERO,
             input: Bytes::new(),
             seismic_elements: TxSeismicElements {
-                encryption_pubkey: well_known_tx_io_keypair().public_key(),
+                encapsulated_key: encapsulate_to_sanvil().0,
                 encryption_nonce: U96::ZERO,
                 message_version: 0,
                 recent_block_hash: B256::ZERO,
@@ -2137,7 +2175,8 @@ mod tests {
             authorization_list: vec![],
         };
         let signature = Signature::new(U256::from(1u64), U256::from(1u64), false);
-        let signed_tt = TypedTransaction::Seismic(tx.into_signed(signature));
+        let signed_tt =
+            TypedTransaction::Seismic(tx.into_signed(SeismicSignature::Ecdsa(signature)));
         let mut buf = Vec::new();
         signed_tt.encode_2718(&mut buf);
         buf

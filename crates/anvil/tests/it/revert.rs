@@ -8,7 +8,7 @@ use anvil::{NodeConfig, spawn};
 
 use reqwest::Url;
 use seismic_prelude::foundry::{
-    SeismicCallExt, SeismicProviderBuilder, ShieldedCallExt, tx_builder,
+    EthereumWallet, SeismicCallExt, SeismicProviderBuilder, ShieldedCallExt, tx_builder,
 };
 
 #[tokio::test(flavor = "multi_thread")]
@@ -74,7 +74,7 @@ async fn test_solc_revert_example() {
 
     let seismic_provider = SeismicProviderBuilder::new()
         .foundry()
-        .wallet(wallet.clone())
+        .wallet(EthereumWallet::from_ecdsa_signer(wallet.clone()))
         .connect_http(node_url)
         .await
         .unwrap();

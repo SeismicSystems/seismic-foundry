@@ -103,6 +103,7 @@ use tokio::{
 };
 use yansi::Paint;
 
+use seismic_crypto::pq::TxIoKeypair;
 use seismic_prelude::foundry::{
     AnyNetwork, AnyRpcBlock, AnyRpcTransaction, Decodable712, SeismicCallRequest,
     SeismicRawTxRequest, SimulatePayload, TransactionRequest, TypedDataRequest, tx_builder,
@@ -181,8 +182,9 @@ impl EthApi {
         trace!(target: "rpc::api", "executing eth request");
         let response = match request.clone() {
             EthRequest::SeismicGetTeePublicKey(()) => {
-                let result: Result<seismic_crypto::secp256k1::PublicKey> =
-                    Ok(seismic_crypto::well_known_tx_io_keypair().public_key());
+                // The 1184-byte ML-KEM-768 encapsulation key wallets encrypt calldata to.
+                let result: Result<Bytes> =
+                    Ok(Bytes::copy_from_slice(TxIoKeypair::well_known().public_key()));
                 result.to_rpc_result()
             }
             EthRequest::Web3ClientVersion(()) => self.client_version().to_rpc_result(),
@@ -1196,12 +1198,11 @@ impl EthApi {
     /// Handler for ETH RPC call: `eth_sendRawTransaction`
     pub async fn send_raw_transaction(&self, tx: Bytes) -> Result<TxHash> {
         node_info!("eth_sendRawTransaction");
-        let mut data = tx.as_ref();
-        if data.is_empty() {
+        if tx.is_empty() {
             return Err(BlockchainError::EmptyRawTransactionData);
         }
 
-        let transaction = TypedTransaction::decode_2718(&mut data)
+        let transaction = TypedTransaction::decode_2718_exact(&tx)
             .map_err(|_| BlockchainError::FailedToDecodeSignedTransaction)?;
 
         self.ensure_typed_transaction_supported(&transaction)?;
@@ -2564,8 +2565,7 @@ impl EthApi {
 
                 let pending = match tx_data {
                     TransactionData::Raw(bytes) => {
-                        let mut data = bytes.as_ref();
-                        let decoded = TypedTransaction::decode_2718(&mut data)
+                        let decoded = TypedTransaction::decode_2718_exact(&bytes)
                             .map_err(|_| BlockchainError::FailedToDecodeSignedTransaction)?;
                         PendingTransaction::new(decoded)?
                     }
@@ -3191,8 +3191,13 @@ impl EthApi {
                 // eth_call / estimateGas legitimately accept signed-read seismic txs, so decode
                 // permissively here. Tx/block ingress uses the strict `decode_2718`, which rejects
                 // signed reads to prevent replay-as-write.
-                TypedTransaction::decode_2718_permit_seismic_calls(&mut bytes.as_ref())
-                    .map_err(|_| BlockchainError::FailedToDecodeSignedTransaction)?
+                let mut input = bytes.as_ref();
+                let tx = TypedTransaction::decode_2718_permit_seismic_calls(&mut input)
+                    .map_err(|_| BlockchainError::FailedToDecodeSignedTransaction)?;
+                if !input.is_empty() {
+                    return Err(BlockchainError::FailedToDecodeSignedTransaction);
+                }
+                tx
             }
             SeismicCallRequest::TransactionRequest(_) => {
                 return Err(BlockchainError::Message(
@@ -3205,7 +3210,7 @@ impl EthApi {
         // PendingTransaction for standard recovery.
         let (tx, sender, classification) =
             if let Some(signed_seismic_tx) = typed_tx.clone().seismic() {
-                let sender = signed_seismic_tx.recover_signer().map_err(|e| {
+                let sender = typed_tx.recover().map_err(|e| {
                     BlockchainError::Message(format!("Failed to recover signer: {e:?}"))
                 })?;
                 if !signed_seismic_tx.tx().seismic_elements.signed_read {
