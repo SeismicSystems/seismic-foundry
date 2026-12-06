@@ -3270,10 +3270,10 @@ impl EthApi {
 
     async fn restore_pq_signature(&self, tx: &mut AnyRpcTransaction) -> Result<()> {
         let AnyTxEnvelope::Seismic(envelope) = tx.0.inner.inner.inner() else { return Ok(()) };
-        if !envelope
+        if envelope
             .signature()
             .as_ecdsa()
-            .is_some_and(|sig| sig.r().is_zero() && sig.s().is_zero())
+            .is_some_and(|sig| !sig.r().is_zero() || !sig.s().is_zero())
         {
             return Ok(());
         }
