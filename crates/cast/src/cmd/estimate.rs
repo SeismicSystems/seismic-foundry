@@ -151,7 +151,7 @@ impl EstimateArgs {
             }
 
             let wallet = EthereumWallet::from_ecdsa_signer(signer);
-            seismic_utils::request_signed_gas_estimate(&provider, &tx, &wallet).await?
+            seismic_utils::estimate_write_from_twin(&provider, &tx, &wallet).await?
         } else {
             let (tx, _) = builder.build_raw(sender).await?;
             provider.estimate_gas(tx).block(block.unwrap_or_default()).await?

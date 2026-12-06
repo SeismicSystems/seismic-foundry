@@ -8,7 +8,8 @@ use alloy_rpc_types::BlockNumberOrTag;
 use alloy_serde::WithOtherFields;
 use clap::Args;
 use eyre::Result;
-use seismic_alloy_consensus::GasPayment;
+use seismic_alloy_consensus::{GasPayment, WireGas};
+use seismic_alloy_network::fillers::gas_limit_from_twin_estimate;
 use seismic_crypto::pq::SharedSecret;
 use seismic_prelude::foundry::{
     AnyNetwork, EthereumWallet, InputDecryptionElements, TransactionRequest, TxSeismicElements,
@@ -101,17 +102,13 @@ pub fn prepare_seismic_fields(
 }
 
 /// Encrypt the tx input using the same metadata() the server uses for decryption.
-/// Skips encryption if the input is empty (e.g. plain ETH transfers).
+/// An empty plaintext still produces an authenticated tag.
 pub fn encrypt_tx_input(
     tx: &mut WithOtherFields<TransactionRequest>,
     original_input: &Bytes,
     shared_secret: &SharedSecret,
     sender: alloy_primitives::Address,
 ) -> Result<()> {
-    if original_input.is_empty() {
-        return Ok(());
-    }
-
     let metadata = tx
         .metadata(sender)
         .map_err(|e| eyre::eyre!("Failed to create encryption metadata: {e}"))?;
@@ -124,7 +121,23 @@ pub fn encrypt_tx_input(
     Ok(())
 }
 
-pub use foundry_common::seismic::request_signed_gas_estimate;
+/// Price the write even though the signed read uses a different nonce and ciphertext.
+pub async fn estimate_write_from_twin<P: Provider<AnyNetwork>>(
+    provider: &P,
+    twin: &WithOtherFields<TransactionRequest>,
+    wallet: &EthereumWallet,
+) -> Result<u64> {
+    let estimate =
+        foundry_common::seismic::request_signed_gas_estimate(provider, twin, wallet).await?;
+    let input = twin.inner.input.input().ok_or_else(|| eyre::eyre!("missing encrypted input"))?;
+    let is_create = twin.to().is_none();
+    // scast signs with ECDSA. The eventual write has the same length as the twin.
+    Ok(gas_limit_from_twin_estimate(
+        estimate,
+        WireGas::new(input, is_create, 0),
+        WireGas::upper_bound(input.len(), is_create, 0),
+    ))
+}
 
 /// Build a separately encrypted, call-only estimate from a plaintext write request.
 fn prepare_signed_gas_estimate(
@@ -160,7 +173,7 @@ pub async fn estimate_gas_signed<P: Provider<AnyNetwork>>(
 ) -> Result<()> {
     let tx_for_estimate = prepare_signed_gas_estimate(tx, block_gas_limit, shared_secret)?;
 
-    match request_signed_gas_estimate(provider, &tx_for_estimate, wallet).await {
+    match estimate_write_from_twin(provider, &tx_for_estimate, wallet).await {
         Ok(gas_limit) => tx.set_gas_limit(gas_limit),
         Err(e) => {
             sh_warn!(
@@ -335,6 +348,7 @@ mod tests {
                 encrypt_tx_input(&mut write, &input, &shared_secret, sender).unwrap();
                 assert_eq!(write.metadata(sender).unwrap(), write_metadata);
                 let write_input = write.inner.input.input().unwrap();
+                assert_eq!(write_input.len(), input.len() + 16);
                 assert_eq!(
                     write_metadata.decrypt_request(network_sk, write_input).unwrap(),
                     input.as_ref(),
@@ -360,7 +374,7 @@ mod tests {
         for succeeds in [true, false] {
             let asserter = Asserter::new();
             if succeeds {
-                asserter.push_success(&U256::from(50_000));
+                asserter.push_success(&U256::from(21_000));
             } else {
                 asserter.push_failure_msg("estimation unavailable");
             }
@@ -369,7 +383,7 @@ mod tests {
             let mut tx =
                 plaintext_write(sender, Bytes::from_static(b"calldata"), encapsulated_key.clone());
             let mut expected = tx.clone();
-            expected.set_gas_limit(if succeeds { 50_000 } else { BLOCK_GAS_LIMIT });
+            expected.set_gas_limit(if succeeds { 21_000 + (8 + 16) * 40 } else { BLOCK_GAS_LIMIT });
 
             estimate_gas_signed(&provider, &mut tx, &wallet, BLOCK_GAS_LIMIT, &shared_secret)
                 .await

@@ -23,6 +23,7 @@ path = "bin/main.rs"
 [dependencies]
 seismic-prelude.workspace = true
 seismic-alloy-consensus = { workspace = true, features = ["k256"] }
+seismic-alloy-network.workspace = true
 seismic-crypto.workspace = true
 
 # lib
