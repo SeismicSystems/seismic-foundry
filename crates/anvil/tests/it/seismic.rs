@@ -1310,6 +1310,15 @@ async fn test_seismic_pq_dev_accounts_are_funded() {
     }
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn test_funded_pq_accounts_can_be_locked() {
+    let config = NodeConfig::test().with_signer_accounts(Vec::new());
+    let funded = config.pq_genesis_accounts()[0].1.address();
+    let (api, _handle) = spawn(config).await;
+    assert!(!api.balance(funded, None).await.unwrap().is_zero());
+    assert!(api.accounts().unwrap().is_empty());
+}
+
 /// An ML-DSA-65 EIP-1559 transfer pays 84,176 gas for its signature, as on reth: the pool
 /// rejects it below 105,176 gas, a signed estimate returns 105,176 and the receipt charges it.
 /// Its transaction object is Ethereum-compatible unless `includePqSignatures` is set.
