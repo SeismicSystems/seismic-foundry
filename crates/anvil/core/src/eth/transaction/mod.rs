@@ -108,27 +108,18 @@ pub fn transaction_request_to_typed(
     }
 
     if transaction_type == Some(SEISMIC_TX_TYPE_ID) {
-        match seismic_elements {
-            Some(seismic_elements) => {
-                let tx = TxSeismic {
-                    nonce: nonce.unwrap_or_default(),
-                    gas_price: gas_price.unwrap_or_default(),
-                    gas_limit: gas.unwrap_or_default() as u64,
-                    gas_payment,
-                    to: to.unwrap_or_default(),
-                    value: value.unwrap_or_default(),
-                    chain_id: chain_id.unwrap_or_default(),
-                    input: input.input.unwrap_or_default(),
-                    seismic_elements,
-                    authorization_list: authorization_list.unwrap_or_default(),
-                };
-                return Some(TypedTransactionRequest::Seismic(tx));
-            }
-            None => {
-                // TODO: return none afterwards
-                panic!("Seismic transaction must have seismic elements");
-            }
-        }
+        return Some(TypedTransactionRequest::Seismic(TxSeismic {
+            nonce: nonce.unwrap_or_default(),
+            gas_price: gas_price.unwrap_or_default(),
+            gas_limit: gas.unwrap_or_default(),
+            gas_payment,
+            to: to.unwrap_or_default(),
+            value: value.unwrap_or_default(),
+            chain_id: chain_id.unwrap_or_default(),
+            input: input.into_input().unwrap_or_default(),
+            seismic_elements: seismic_elements?,
+            authorization_list: authorization_list.unwrap_or_default(),
+        }));
     }
 
     // EIP7702
@@ -746,32 +737,28 @@ impl TryFrom<TypedTransaction> for TransactionRequest {
     fn try_from(value: TypedTransaction) -> Result<Self, Self::Error> {
         let from =
             value.recover().map_err(|_| ConversionError::Custom("InvalidSignature".to_string()))?;
-        let essentials = value.essentials();
-        let tx_type = value.r#type();
-        let gas_payment = match &value {
-            TypedTransaction::Seismic(tx) => tx.tx().gas_payment,
-            _ => GasPayment::Auto,
-        };
-
-        Ok(Self {
-            inner: AlloyTransactionRequest {
-                from: Some(from),
-                to: Some(value.kind()),
-                gas_price: essentials.gas_price,
-                max_fee_per_gas: essentials.max_fee_per_gas,
-                max_priority_fee_per_gas: essentials.max_priority_fee_per_gas,
-                max_fee_per_blob_gas: essentials.max_fee_per_blob_gas,
-                gas: Some(essentials.gas_limit),
-                value: Some(essentials.value),
-                input: essentials.input.into(),
-                nonce: Some(essentials.nonce),
-                chain_id: essentials.chain_id,
-                transaction_type: tx_type,
+        let mut request: Self = match value {
+            TypedTransaction::Legacy(tx) => tx.into_parts().0.into(),
+            TypedTransaction::EIP2930(tx) => SeismicSignedTx::into_parts(tx).0.into(),
+            TypedTransaction::EIP1559(tx) => SeismicSignedTx::into_parts(tx).0.into(),
+            TypedTransaction::EIP7702(tx) => tx.into_parts().0.into(),
+            TypedTransaction::EIP4844(tx) => tx.into_parts().0.into(),
+            TypedTransaction::Seismic(tx) => SeismicSignedTx::into_parts(tx).0.into(),
+            TypedTransaction::Deposit(tx) => AlloyTransactionRequest {
+                chain_id: tx.chain_id(),
+                to: Some(tx.to),
+                value: Some(tx.value),
+                input: tx.input.into(),
+                gas: Some(tx.gas_limit),
+                nonce: Some(0),
+                gas_price: Some(0),
+                transaction_type: Some(DEPOSIT_TX_TYPE_ID),
                 ..Default::default()
-            },
-            seismic_elements: value.seismic_elements(),
-            gas_payment,
-        })
+            }
+            .into(),
+        };
+        request.inner.from = Some(from);
+        Ok(request)
     }
 }
 
