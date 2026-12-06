@@ -30,7 +30,7 @@ use crate::{
     mem::transaction_build,
 };
 use alloy_consensus::{
-    Account, Blob, Signed, TxEip2930,
+    Account, Blob, Signed,
     transaction::{Recovered, eip4844::TxEip4844Variant},
 };
 use alloy_dyn_abi::TypedData;
@@ -84,7 +84,7 @@ use anvil_rpc::{error::RpcError, response::ResponseResult};
 use foundry_common::provider::ProviderBuilder;
 use foundry_evm::decode::RevertDecoder;
 use futures::{
-    StreamExt,
+    StreamExt, TryFutureExt,
     channel::{mpsc::Receiver, oneshot},
 };
 use parking_lot::RwLock;
@@ -106,7 +106,7 @@ use yansi::Paint;
 use seismic_alloy_consensus::{ML_DSA_65_SIGNATURE_GAS, SeismicSignature, SeismicSignedTx};
 use seismic_crypto::pq::TxIoKeypair;
 use seismic_prelude::foundry::{
-    AnyNetwork, AnyRpcBlock, AnyRpcTransaction, AnyTxEnvelope, Decodable712, SeismicCallRequest,
+    AnyNetwork, AnyRpcBlock, AnyRpcTransaction, AnyTxEnvelope, Decodable712, SEISMIC_TX_TYPE_ID, SeismicCallRequest,
     SeismicRawTxRequest, SimulatePayload, TransactionRequest, TxEnvelope, TypedDataRequest,
     tx_builder,
 };
@@ -202,8 +202,8 @@ impl EthApi {
             }
             EthRequest::EthGetTransactionByHash(hash, include_pq_signatures) => self
                 .transaction_by_hash(hash)
+                .and_then(|tx| self.include_pq_signature(tx, include_pq_signatures))
                 .await
-                .map(|tx| tx.map(|tx| self.include_pq_signature(tx, include_pq_signatures)))
                 .to_rpc_result(),
             EthRequest::EthSendTransaction(request) => {
                 self.send_transaction(*request).await.to_rpc_result()
@@ -230,12 +230,8 @@ impl EthApi {
             EthRequest::EthGetBlockByHash(hash, full, include_pq_signatures) => {
                 if full {
                     self.block_by_hash_full(hash)
+                        .and_then(|block| self.include_pq_signatures(block, include_pq_signatures))
                         .await
-                        .map(|block| {
-                            block.map(|block| {
-                                self.include_pq_signatures(block, include_pq_signatures)
-                            })
-                        })
                         .to_rpc_result()
                 } else {
                     self.block_by_hash(hash).await.to_rpc_result()
@@ -244,12 +240,8 @@ impl EthApi {
             EthRequest::EthGetBlockByNumber(num, full, include_pq_signatures) => {
                 if full {
                     self.block_by_number_full(num)
+                        .and_then(|block| self.include_pq_signatures(block, include_pq_signatures))
                         .await
-                        .map(|block| {
-                            block.map(|block| {
-                                self.include_pq_signatures(block, include_pq_signatures)
-                            })
-                        })
                         .to_rpc_result()
                 } else {
                     self.block_by_number(num).await.to_rpc_result()
@@ -340,8 +332,8 @@ impl EthApi {
                 include_pq_signatures,
             ) => self
                 .transaction_by_block_hash_and_index(hash, index)
+                .and_then(|tx| self.include_pq_signature(tx, include_pq_signatures))
                 .await
-                .map(|tx| tx.map(|tx| self.include_pq_signature(tx, include_pq_signatures)))
                 .to_rpc_result(),
             EthRequest::EthGetTransactionByBlockNumberAndIndex(
                 num,
@@ -349,8 +341,8 @@ impl EthApi {
                 include_pq_signatures,
             ) => self
                 .transaction_by_block_number_and_index(num, index)
+                .and_then(|tx| self.include_pq_signature(tx, include_pq_signatures))
                 .await
-                .map(|tx| tx.map(|tx| self.include_pq_signature(tx, include_pq_signatures)))
                 .to_rpc_result(),
             EthRequest::EthGetTransactionReceipt(tx) => {
                 self.transaction_receipt(tx).await.to_rpc_result()
@@ -595,25 +587,6 @@ impl EthApi {
             _ => {
                 for signer in self.signers.iter() {
                     if signer.is_signer_for(*from) {
-                        // ML-DSA-65 cannot sign a legacy transaction: send it as EIP-2930, as
-                        // Seismic SDKs do for post-quantum accounts.
-                        let request = match request {
-                            TypedTransactionRequest::Legacy(tx)
-                                if signer.is_pq_signer_for(*from) =>
-                            {
-                                TypedTransactionRequest::EIP2930(TxEip2930 {
-                                    chain_id: tx.chain_id.unwrap_or_else(|| self.chain_id()),
-                                    nonce: tx.nonce,
-                                    gas_price: tx.gas_price,
-                                    gas_limit: tx.gas_limit,
-                                    to: tx.to,
-                                    value: tx.value,
-                                    access_list: Default::default(),
-                                    input: tx.input,
-                                })
-                            }
-                            request => request,
-                        };
                         let signature = signer.sign_transaction(request.clone(), from)?;
                         return build_typed_transaction(request, signature);
                     }
@@ -638,15 +611,16 @@ impl EthApi {
     }
 
     async fn inner_raw_transaction(&self, hash: B256) -> Result<Option<Bytes>> {
-        match self.pool.get_transaction(hash) {
-            Some(tx) => Ok(Some(tx.transaction.encoded_2718().into())),
-            None => match self.backend.transaction_by_hash(hash).await? {
-                Some(tx) => Ok(Some(
-                    self.include_pq_signature(tx, Some(true)).inner().inner.encoded_2718().into(),
-                )),
-                None => Ok(None),
-            },
+        if let Some(tx) = self.pool.get_transaction(hash) {
+            return Ok(Some(tx.transaction.encoded_2718().into()));
         }
+        if let Some(tx) = self.backend.mined_transaction(hash) {
+            return Ok(Some(tx.encoded_2718().into()));
+        }
+        if let Some(fork) = self.get_fork() {
+            return Ok(fork.raw_transaction_by_hash(hash).await?);
+        }
+        Ok(None)
     }
 
     /// Returns the current client version.
@@ -1128,6 +1102,7 @@ impl EthApi {
             self.accounts()?.first().copied().ok_or(BlockchainError::NoSignerAvailable)
         })?;
 
+        let signature_gas = self.prepare_node_signature(&mut request, from, false)?;
         let (nonce, _) = self.request_nonce(&request, from).await?;
 
         if request.inner.inner.gas.is_none() {
@@ -1138,7 +1113,7 @@ impl EthApi {
                     None,
                     EvmOverrides::default(),
                     SeismicClassification::Untrusted,
-                    self.signature_gas(from),
+                    signature_gas,
                 )
                 .await
             {
@@ -1164,6 +1139,7 @@ impl EthApi {
         let from = request.from.map(Ok).unwrap_or_else(|| {
             self.accounts()?.first().copied().ok_or(BlockchainError::NoSignerAvailable)
         })?;
+        let signature_gas = self.prepare_node_signature(&mut request, from, self.is_impersonated(from))?;
         let (nonce, on_chain_nonce) = self.request_nonce(&request, from).await?;
 
         if request.gas.is_none() {
@@ -1174,7 +1150,7 @@ impl EthApi {
                     None,
                     EvmOverrides::default(),
                     SeismicClassification::Untrusted,
-                    self.signature_gas(from),
+                    signature_gas,
                 )
                 .await
             {
@@ -2654,6 +2630,7 @@ impl EthApi {
                             .await?,
                         );
 
+                        let signature_gas = self.prepare_node_signature(&mut tx_req, from, self.is_impersonated(from))?;
                         // Estimate gas
                         if tx_req.gas.is_none()
                             && let Ok(gas) = self
@@ -2662,7 +2639,7 @@ impl EthApi {
                                     None,
                                     EvmOverrides::default(),
                                     SeismicClassification::Untrusted,
-                                    0,
+                                    signature_gas,
                                 )
                                 .await
                         {
@@ -3244,59 +3221,73 @@ impl EthApi {
     /// `includePqSignatures`: transaction objects leave the node Ethereum-compatible, an ML-DSA-65
     /// signature redacted (see `transaction_build`). When the flag is `true`, the signature of
     /// `tx` is put back, which adds `signatureScheme`, `pqPublicKey` and `pqSignature`.
-    fn include_pq_signature(
+    async fn include_pq_signature(
         &self,
-        tx: AnyRpcTransaction,
-        include_pq_signatures: Option<bool>,
-    ) -> AnyRpcTransaction {
-        let WithOtherFields { inner: mut tx, other } = tx.0;
+        tx: Option<AnyRpcTransaction>,
+        include: Option<bool>,
+    ) -> Result<Option<AnyRpcTransaction>> {
+        let Some(mut tx) = tx else { return Ok(None) };
+        if include == Some(true) {
+            self.restore_pq_signature(&mut tx).await?;
+        }
+        Ok(Some(tx))
+    }
+
+    async fn restore_pq_signature(&self, tx: &mut AnyRpcTransaction) -> Result<()> {
+        let AnyTxEnvelope::Seismic(envelope) = tx.0.inner.inner.inner() else { return Ok(()) };
+        if !envelope.signature().as_ecdsa().is_some_and(|sig| sig.r().is_zero() && sig.s().is_zero()) {
+            return Ok(());
+        }
         let hash = tx.tx_hash();
-        if include_pq_signatures != Some(true) {
-            return AnyRpcTransaction(WithOtherFields { inner: tx, other });
+        let raw = self.inner_raw_transaction(hash).await?
+            .ok_or(BlockchainError::DataUnavailable)?;
+        let signed = TypedTransaction::decode_2718_exact(&raw)
+            .map_err(|_| BlockchainError::FailedToDecodeSignedTransaction)?;
+        let signer = tx.0.inner.inner.signer();
+        if signed.hash() != hash || signed.recover()? != signer {
+            return Err(BlockchainError::FailedToDecodeSignedTransaction);
         }
-        let signature = self
-            .pool
-            .get_transaction(hash)
-            .map(|pending| pending.transaction.seismic_signature())
-            .or_else(|| self.backend.mined_transaction_signature(hash));
-        if let Some(signature) = signature.filter(SeismicSignature::is_pq) {
-            let signer = tx.inner.signer();
-            let envelope = match tx.inner.into_inner() {
-                AnyTxEnvelope::Seismic(envelope) => {
-                    AnyTxEnvelope::Seismic(with_signature(envelope, signature))
-                }
-                other => other,
-            };
-            tx.inner = Recovered::new_unchecked(envelope, signer);
-        }
-        AnyRpcTransaction(WithOtherFields { inner: tx, other })
+        let signature = signed.seismic_signature();
+        tx.0.inner.inner = Recovered::new_unchecked(
+            AnyTxEnvelope::Seismic(with_signature(envelope.clone(), signature)), signer);
+        Ok(())
     }
 
-    /// [`Self::include_pq_signature`] for the full transactions of a block.
-    fn include_pq_signatures(
+    async fn include_pq_signatures(
         &self,
-        mut block: AnyRpcBlock,
-        include_pq_signatures: Option<bool>,
-    ) -> AnyRpcBlock {
-        if include_pq_signatures == Some(true)
-            && let BlockTransactions::Full(txs) = &mut block.0.inner.transactions
-        {
-            *txs = std::mem::take(txs)
-                .into_iter()
-                .map(|tx| self.include_pq_signature(tx, include_pq_signatures))
-                .collect();
+        mut block: Option<AnyRpcBlock>,
+        include: Option<bool>,
+    ) -> Result<Option<AnyRpcBlock>> {
+        if include == Some(true) && let Some(block) = &mut block
+            && let BlockTransactions::Full(txs) = &mut block.0.inner.transactions {
+            for tx in txs {
+                self.restore_pq_signature(tx).await?;
+            }
         }
-        block
+        Ok(block)
     }
 
-    /// The signature gas the node pays when it signs for `from`: `ML_DSA_65_SIGNATURE_GAS` for a
-    /// post-quantum dev account, 0 for an ECDSA one.
-    fn signature_gas(&self, from: Address) -> u64 {
-        if self.signers.iter().any(|signer| signer.is_pq_signer_for(from)) {
-            ML_DSA_65_SIGNATURE_GAS
-        } else {
-            0
+    /// Select a supported default before estimating and signing. An explicit type is binding.
+    fn prepare_node_signature(
+        &self,
+        request: &mut WithOtherFields<TransactionRequest>,
+        from: Address,
+        impersonated: bool,
+    ) -> Result<u64> {
+        if impersonated || !self.signers.iter().any(|s| s.is_pq_signer_for(from)) {
+            return Ok(0);
         }
+        if request.transaction_type.is_some_and(|ty| !matches!(ty, 1 | 2 | SEISMIC_TX_TYPE_ID))
+            || request.authorization_list.as_ref().is_some_and(|list| !list.is_empty())
+            || request.blob_versioned_hashes.is_some() || request.sidecar.is_some() {
+            return Err(BlockchainError::Message("transaction type or authorization list cannot carry an ML-DSA-65 signature".into()));
+        }
+        if request.transaction_type.is_none() && request.gas_price.is_some()
+            && request.max_fee_per_gas.is_none() && request.max_priority_fee_per_gas.is_none() {
+            request.inner.inner.transaction_type = Some(1);
+            request.inner.inner.access_list.get_or_insert_with(Default::default);
+        }
+        Ok(ML_DSA_65_SIGNATURE_GAS)
     }
 
     /// Decode a signed SeismicCallRequest (TypedData or Bytes) into a
@@ -3329,35 +3320,18 @@ impl EthApi {
         };
 
         let signature_gas = typed_tx.seismic_signature().intrinsic_gas();
-        // Recover the sender — seismic txs use seismic-specific recovery, non-seismic use
-        // PendingTransaction for standard recovery.
-        let (tx, sender, classification) =
-            if let Some(signed_seismic_tx) = typed_tx.clone().seismic() {
-                let sender = typed_tx.recover().map_err(|e| {
-                    BlockchainError::Message(format!("Failed to recover signer: {e:?}"))
-                })?;
-                if !signed_seismic_tx.tx().seismic_elements.signed_read {
-                    return Err(BlockchainError::Message(
-                        "signed call must set signed_read=true".into(),
-                    ));
-                }
-                let tx: TransactionRequest = signed_seismic_tx.tx().clone().into();
-                (tx, sender, SeismicClassification::TrustedSeismic)
-            } else {
-                let tx = TransactionRequest::try_from(typed_tx.clone()).map_err(|_| {
-                    BlockchainError::Message(
-                        "Failed to convert typed transaction to request".to_string(),
-                    )
-                })?;
-                let pending = PendingTransaction::new(typed_tx).map_err(|e| {
-                    BlockchainError::Message(format!("Failed to recover signer: {e:?}"))
-                })?;
-                (tx, *pending.sender(), SeismicClassification::Untrusted)
-            };
-
-        let mut request = WithOtherFields::new(tx);
-        request.inner.inner.from = Some(sender);
-        Ok((request, classification, signature_gas))
+        let classification = match &typed_tx {
+            TypedTransaction::Seismic(tx) if tx.tx().seismic_elements.signed_read =>
+                SeismicClassification::TrustedSeismic,
+            TypedTransaction::Seismic(_) => return Err(BlockchainError::Message(
+                "signed call must set signed_read=true".into(),
+            )),
+            _ => SeismicClassification::Untrusted,
+        };
+        // The conversion verifies the signature and installs the recovered sender.
+        let tx = TransactionRequest::try_from(typed_tx)
+            .map_err(|_| BlockchainError::FailedToDecodeSignedTransaction)?;
+        Ok((WithOtherFields::new(tx), classification, signature_gas))
     }
 
     async fn do_estimate_gas(
