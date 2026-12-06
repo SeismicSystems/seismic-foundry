@@ -7,6 +7,7 @@ use alloy_consensus::Header;
 use alloy_dyn_abi::{DynSolType, DynSolValue, FunctionExt};
 use alloy_ens::NameOrAddress;
 use alloy_json_abi::Function;
+use alloy_network::TransactionResponse;
 use alloy_primitives::{
     Address, B256, I256, Keccak256, Selector, TxHash, TxKind, U64, U256, hex,
     utils::{ParseUnits, Unit, keccak256},
@@ -806,9 +807,18 @@ impl<P: Provider<AnyNetwork>> Cast<P> {
         };
 
         Ok(if raw {
-            // also consider opstack deposit transactions
             let encoded = tx.0.inner.inner.inner().encoded_2718();
-            format!("0x{}", hex::encode(encoded))
+            let hash = tx.tx_hash();
+            if keccak256(&encoded) == hash {
+                hex::encode_prefixed(encoded)
+            } else {
+                // A redacted PQ response omits the signature needed to reconstruct the wire bytes.
+                self.provider
+                    .get_raw_transaction_by_hash(hash)
+                    .await?
+                    .ok_or_else(|| eyre::eyre!("raw transaction unavailable for {hash}"))?
+                    .to_string()
+            }
         } else if let Some(field) = field {
             get_pretty_tx_attr(&tx.inner(), field.as_str())
                 .ok_or_else(|| eyre::eyre!("invalid tx field: {}", field.to_string()))?
