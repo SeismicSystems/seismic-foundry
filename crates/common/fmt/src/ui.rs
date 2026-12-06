@@ -1,19 +1,15 @@
 //! Helper trait and functions to format Ethereum types.
 
-use alloy_consensus::{
-    Eip658Value, Signed, Transaction as TxTrait, TxEnvelope, TxType, Typed2718,
-    transaction::TxHashable,
-};
+use crate::seismic_ui::{ecdsa_or_zero, pretty_pq_signature};
+use alloy_consensus::{Eip658Value, Transaction as TxTrait, TxEnvelope, TxType, Typed2718};
 use alloy_network::{AnyHeader, ReceiptResponse};
-use alloy_primitives::{
-    Address, Bloom, Bytes, FixedBytes, I256, Signature, U8, U64, U256, Uint, hex,
-};
+use alloy_primitives::{Address, Bloom, Bytes, FixedBytes, I256, U8, U64, U256, Uint, hex};
 use alloy_rpc_types::{
     AccessListItem, Block, BlockTransactions, Header, Log, Transaction, TransactionReceipt,
 };
 use alloy_serde::{OtherFields, WithOtherFields};
 use revm::context_interface::transaction::SignedAuthorization;
-use seismic_alloy_consensus::{SeismicSignature, SeismicSigned, SeismicTxEnvelope};
+use seismic_alloy_consensus::{SeismicSigned, SeismicTxEnvelope};
 use serde::Deserialize;
 
 use seismic_prelude::foundry::{
@@ -511,51 +507,6 @@ type                 {}
                     tx.inner.fields.pretty(),
                 )
             }
-        }
-    }
-}
-
-/// The ECDSA signature of a transaction, or a zero signature for an ML-DSA-65 one (which has no
-/// `r`, `s` or `yParity`; its fields are printed by [`pretty_pq_signature`]).
-fn ecdsa_or_zero(signature: &SeismicSignature) -> Signature {
-    signature.as_ecdsa().copied().unwrap_or_else(|| Signature::new(U256::ZERO, U256::ZERO, false))
-}
-
-/// The ML-DSA-65 signature fields of a transaction, empty for an ECDSA one.
-fn pretty_pq_signature(signature: &SeismicSignature) -> String {
-    signature
-        .as_ml_dsa65()
-        .map(|pq| {
-            format!(
-                "
-signatureScheme      ml-dsa-65
-pqPublicKey          {}
-pqSignature          {}",
-                pq.public_key().pretty(),
-                pq.signature().pretty(),
-            )
-        })
-        .unwrap_or_default()
-}
-
-/// Formats a transaction that can carry either signature scheme like the Ethereum one.
-fn pretty_seismic_signed<T: Clone + TxHashable<SeismicSignature>>(tx: &SeismicSigned<T>) -> String
-where
-    TxEnvelope: From<Signed<T>>,
-{
-    let signed = Signed::new_unchecked(tx.tx().clone(), ecdsa_or_zero(tx.signature()), *tx.hash());
-    format!("{}{}", TxEnvelope::from(signed).pretty(), pretty_pq_signature(tx.signature()))
-}
-
-impl UIfmt for SeismicTxEnvelope {
-    fn pretty(&self) -> String {
-        match self {
-            Self::Legacy(tx) => TxEnvelope::from(tx.clone()).pretty(),
-            Self::Eip2930(tx) => pretty_seismic_signed(tx),
-            Self::Eip1559(tx) => pretty_seismic_signed(tx),
-            Self::Eip4844(tx) => TxEnvelope::from(tx.clone()).pretty(),
-            Self::Eip7702(tx) => TxEnvelope::from(tx.clone()).pretty(),
-            Self::Seismic(tx) => tx.pretty(),
         }
     }
 }
@@ -1112,6 +1063,7 @@ mod tests {
     use super::*;
     use alloy_primitives::B256;
     use alloy_rpc_types::Authorization;
+    use seismic_alloy_consensus::SeismicSignature;
     use similar_asserts::assert_eq;
     use std::str::FromStr;
 
