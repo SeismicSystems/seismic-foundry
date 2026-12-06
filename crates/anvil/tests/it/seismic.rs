@@ -1325,6 +1325,22 @@ async fn test_seismic_pq_dev_accounts_are_funded() {
     }
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn test_funded_pq_accounts_can_be_locked() {
+    let config = NodeConfig::test().with_signer_accounts(Vec::new());
+    let funded = config.pq_genesis_accounts()[0].1.address();
+    let (api, _handle) = spawn(config).await;
+    assert!(!api.balance(funded, None).await.unwrap().is_zero());
+    let mut request = TransactionRequest::default();
+    request.from = Some(funded);
+    request.to = Some(TxKind::Call(Address::repeat_byte(0x66)));
+    request.transaction_type = Some(2);
+    request.max_fee_per_gas = Some(20_000_000_000);
+    request.max_priority_fee_per_gas = Some(1_000_000_000);
+    request.gas = Some(150_000);
+    assert!(api.sign_transaction(WithOtherFields::new(request)).await.is_err());
+}
+
 /// An ML-DSA-65 EIP-1559 transfer pays 84,176 gas for its signature, as on reth: the pool
 /// rejects it below 105,176 gas, a signed estimate returns 105,176 and the receipt charges it.
 /// Its transaction object is Ethereum-compatible unless `includePqSignatures` is set.
@@ -1428,6 +1444,14 @@ async fn test_seismic_node_signs_for_pq_dev_accounts() {
         },
         ..Default::default()
     };
+    let mut legacy = request.clone();
+    legacy.inner.transaction_type = Some(0);
+    legacy.inner.gas_price = Some(20_000_000_000);
+    legacy.inner.max_fee_per_gas = None;
+    legacy.inner.max_priority_fee_per_gas = None;
+    assert!(api.sign_transaction(WithOtherFields::new(legacy.clone())).await.is_err());
+    assert!(api.send_transaction(WithOtherFields::new(legacy)).await.is_err());
+
     let hash = api.send_transaction(WithOtherFields::new(request)).await.unwrap();
     api.mine_one().await;
     let receipt = api.transaction_receipt(hash).await.unwrap().unwrap();

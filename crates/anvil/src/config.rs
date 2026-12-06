@@ -20,7 +20,7 @@ use alloy_consensus::BlockHeader;
 use alloy_genesis::Genesis;
 use alloy_network::TransactionResponse;
 use alloy_op_hardforks::OpHardfork;
-use alloy_primitives::{B256, BlockNumber, TxHash, U256, hex, map::HashMap, utils::Unit};
+use alloy_primitives::{Address, B256, BlockNumber, TxHash, U256, hex, map::HashMap, utils::Unit};
 use alloy_provider::Provider;
 use alloy_rpc_types::{Block, BlockNumberOrTag};
 use alloy_signer::Signer;
@@ -133,8 +133,9 @@ pub struct NodeConfig {
     /// Signer accounts that can sign messages/transactions from the EVM node
     pub signer_accounts: Vec<PrivateKeySigner>,
     /// Seeds of the mnemonic's post-quantum (ML-DSA-65) dev accounts, see [`PQ_DERIVATION_PATH`].
-    /// [`Self::pq_genesis_accounts`] funds them and the node signs for them.
-    pub pq_mnemonic_seeds: Vec<B256>,
+    /// Indexed by the corresponding ECDSA account so funding and unlocking can be configured
+    /// independently.
+    pub pq_mnemonic_seeds: HashMap<Address, B256>,
     /// Configured block time for the EVM chain. Use `None` to mine a new block for every tx
     pub block_time: Option<Duration>,
     /// Disable auto, interval mining mode uns use `MiningMode::None` instead
@@ -270,7 +271,7 @@ Post-Quantum (ML-DSA-65) Accounts and Seeds
 "#
         );
         for (idx, (seed, signer)) in self.pq_genesis_accounts().iter().enumerate() {
-            let _ = write!(s, "\n({idx}) {} ({balance} ETH) seed {seed}", signer.address());
+            let _ = write!(s, "\nPQ {idx}: {} ({balance} ETH) seed {seed}", signer.address());
         }
 
         if let Some(generator) = &self.account_generator {
@@ -461,7 +462,7 @@ impl NodeConfig {
         Self {
             genesis_accounts: vec![],
             signer_accounts: vec![],
-            pq_mnemonic_seeds: vec![],
+            pq_mnemonic_seeds: HashMap::default(),
             disable_default_create2_deployer: true,
             ..Default::default()
         }
@@ -473,7 +474,11 @@ impl Default for NodeConfig {
         // generate some random wallets
         let generator = AccountGenerator::new(10).phrase(DEFAULT_MNEMONIC);
         let genesis_accounts = generator.generate().expect("Invalid mnemonic.");
-        let pq_mnemonic_seeds = generator.generate_pq_seeds().expect("Invalid mnemonic.");
+        let pq_mnemonic_seeds = genesis_accounts
+            .iter()
+            .map(|signer| signer.address())
+            .zip(generator.generate_pq_seeds().expect("Invalid mnemonic."))
+            .collect();
         Self {
             chain_id: None,
             gas_limit: None,
@@ -784,7 +789,11 @@ impl NodeConfig {
     /// so that `genesis_accounts == accounts`
     pub fn with_account_generator(mut self, generator: AccountGenerator) -> eyre::Result<Self> {
         let accounts = generator.generate()?;
-        self.pq_mnemonic_seeds = generator.generate_pq_seeds()?;
+        self.pq_mnemonic_seeds = accounts
+            .iter()
+            .map(|signer| signer.address())
+            .zip(generator.generate_pq_seeds()?)
+            .collect();
         self.account_generator = Some(generator);
         Ok(self.with_signer_accounts(accounts.clone()).with_genesis_accounts(accounts))
     }
@@ -793,11 +802,14 @@ impl NodeConfig {
     /// genesis accounts: the mnemonic's (see [`PQ_DERIVATION_PATH`]), then one seeded from each
     /// ECDSA genesis key. Each comes with its seed.
     pub fn pq_genesis_accounts(&self) -> Vec<(B256, PqSigner)> {
-        let ecdsa_seeds = self.genesis_accounts.iter().map(|wallet| wallet.to_bytes());
-        self.pq_mnemonic_seeds
+        self.pq_accounts_for(&self.genesis_accounts)
+    }
+
+    pub(crate) fn pq_accounts_for(&self, accounts: &[PrivateKeySigner]) -> Vec<(B256, PqSigner)> {
+        accounts
             .iter()
-            .copied()
-            .chain(ecdsa_seeds)
+            .filter_map(|wallet| self.pq_mnemonic_seeds.get(&wallet.address()).copied())
+            .chain(accounts.iter().map(|wallet| wallet.to_bytes()))
             .map(|seed| (seed, PqSigner::from_seed(&seed.0)))
             .collect()
     }
