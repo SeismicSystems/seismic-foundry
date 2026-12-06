@@ -271,7 +271,7 @@ Post-Quantum (ML-DSA-65) Accounts and Seeds
 "#
         );
         for (idx, (seed, signer)) in self.pq_genesis_accounts().iter().enumerate() {
-            let _ = write!(s, "\n({idx}) {} ({balance} ETH) seed {seed}", signer.address());
+            let _ = write!(s, "\nPQ {idx}: {} ({balance} ETH) seed {seed}", signer.address());
         }
 
         if let Some(generator) = &self.account_generator {

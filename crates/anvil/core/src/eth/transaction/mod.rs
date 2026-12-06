@@ -1429,7 +1429,7 @@ impl alloy_rlp::Decodable for DepositReceipt {
 pub enum TypedReceipt<T = Receipt<alloy_primitives::Log>> {
     #[serde(rename = "0x0", alias = "0x00")]
     Legacy(ReceiptWithBloom<T>),
-    #[serde(rename = "0x4A", alias = "0x4a")]
+    #[serde(rename = "0x4a", alias = "0x4A")]
     Seismic(ReceiptWithBloom<T>),
     #[serde(rename = "0x1", alias = "0x01")]
     EIP2930(ReceiptWithBloom<T>),
