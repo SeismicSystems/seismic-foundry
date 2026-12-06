@@ -29,7 +29,7 @@ use std::{
 };
 use url::ParseError;
 
-use seismic_prelude::foundry::{AnyNetwork, EthereumWallet, GasFiller};
+use seismic_prelude::foundry::{AnyNetwork, EthereumWallet};
 
 /// The assumed block time for unknown chains.
 /// We assume that these are chains have a faster block time.
@@ -68,7 +68,7 @@ pub fn signed_filler_chain(wallet: EthereumWallet, _rpc_url: reqwest::Url) -> Si
             ),
             BlobGasFiller,
         ),
-        SignedGasFiller(GasFiller::from_wallet(wallet)),
+        SignedGasFiller(wallet),
     )
 }
 
