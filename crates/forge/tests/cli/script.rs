@@ -3377,6 +3377,11 @@ contract DeployAndCall is Script {
         mint_tx["hasShieldedArgs"].as_bool().unwrap_or(false),
         "mint should have hasShieldedArgs: true"
     );
+    let mint_hash = serde_json::from_value(mint_tx["hash"].clone()).unwrap();
+    let mined = api.transaction_by_hash(mint_hash).await.unwrap().unwrap();
+    let mined = serde_json::to_value(mined).unwrap();
+    assert_eq!(mint_tx["transaction"]["input"], mined["input"]);
+    assert!(mined["input"].as_str().is_some_and(|value| value.len() > 2));
     // Check that arguments are redacted
     let mint_args = mint_tx["arguments"].as_array().unwrap();
     assert_eq!(mint_args.len(), 2);

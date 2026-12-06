@@ -61,7 +61,6 @@ alloy-ens = { workspace = true, features = ["provider"] }
 alloy-eips.workspace = true
 
 op-alloy-flz.workspace = true
-op-alloy-consensus = { workspace = true, features = ["alloy-compat"] }
 
 chrono.workspace = true
 eyre.workspace = true
