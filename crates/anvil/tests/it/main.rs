@@ -11,6 +11,7 @@ mod ipc;
 mod logs;
 // mod optimism;
 mod otterscan;
+mod pq;
 mod proof;
 mod pubsub;
 mod revert;
