@@ -1316,7 +1316,14 @@ async fn test_funded_pq_accounts_can_be_locked() {
     let funded = config.pq_genesis_accounts()[0].1.address();
     let (api, _handle) = spawn(config).await;
     assert!(!api.balance(funded, None).await.unwrap().is_zero());
-    assert!(api.accounts().unwrap().is_empty());
+    let mut request = TransactionRequest::default();
+    request.from = Some(funded);
+    request.to = Some(TxKind::Call(Address::repeat_byte(0x66)));
+    request.transaction_type = Some(2);
+    request.max_fee_per_gas = Some(20_000_000_000);
+    request.max_priority_fee_per_gas = Some(1_000_000_000);
+    request.gas = Some(150_000);
+    assert!(api.sign_transaction(WithOtherFields::new(request)).await.is_err());
 }
 
 /// An ML-DSA-65 EIP-1559 transfer pays 84,176 gas for its signature, as on reth: the pool
