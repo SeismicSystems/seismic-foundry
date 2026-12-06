@@ -1363,6 +1363,26 @@ impl EthApi {
         .await
     }
 
+    // A historical signed call must reach the fork with its original signature and wire input.
+    async fn historical_signed_call_fork(
+        &self,
+        block: Option<BlockId>,
+        overrides: &EvmOverrides,
+    ) -> Result<Option<(ClientFork, BlockNumber)>> {
+        if let Some(fork) = self.get_fork()
+            && let BlockRequest::Number(number) = self.block_request(block).await?
+            && fork.predates_fork(number)
+        {
+            if overrides.has_state() || overrides.has_block() {
+                return Err(BlockchainError::EvmOverrideError(
+                    "not available on past forked blocks".to_string(),
+                ));
+            }
+            return Ok(Some((fork, number.into())));
+        }
+        Ok(None)
+    }
+
     /// Call contract, returning the output data.
     ///
     /// Handler for ETH RPC call: `eth_call`
@@ -1414,6 +1434,11 @@ impl EthApi {
                 }
             }
             other => {
+                if let Some((fork, number)) =
+                    self.historical_signed_call_fork(block_number, &overrides).await?
+                {
+                    return Ok(fork.signed_call(other, number).await?);
+                }
                 // seismic_call re-derives the classification, so the marker is unused here.
                 let (request, _, signature_gas) = Self::recover_signed_request(other)?;
                 self.seismic_call(request, block_number, overrides, signature_gas).await
@@ -1535,7 +1560,14 @@ impl EthApi {
                 tx.inner.max_fee_per_blob_gas = None;
                 (WithOtherFields::new(tx), SeismicClassification::Untrusted, 0)
             }
-            other => Self::recover_signed_request(other)?,
+            other => {
+                if let Some((fork, number)) =
+                    self.historical_signed_call_fork(block_number, &overrides).await?
+                {
+                    return Ok(fork.estimate_signed_gas(other, number).await?);
+                }
+                Self::recover_signed_request(other)?
+            }
         };
 
         self.do_estimate_gas(
