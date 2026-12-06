@@ -106,9 +106,9 @@ use yansi::Paint;
 use seismic_alloy_consensus::{ML_DSA_65_SIGNATURE_GAS, SeismicSignature, SeismicSignedTx};
 use seismic_crypto::pq::TxIoKeypair;
 use seismic_prelude::foundry::{
-    AnyNetwork, AnyRpcBlock, AnyRpcTransaction, AnyTxEnvelope, Decodable712, SEISMIC_TX_TYPE_ID, SeismicCallRequest,
-    SeismicRawTxRequest, SimulatePayload, TransactionRequest, TxEnvelope, TypedDataRequest,
-    tx_builder,
+    AnyNetwork, AnyRpcBlock, AnyRpcTransaction, AnyTxEnvelope, Decodable712, SEISMIC_TX_TYPE_ID,
+    SeismicCallRequest, SeismicRawTxRequest, SimulatePayload, TransactionRequest, TxEnvelope,
+    TypedDataRequest, tx_builder,
 };
 
 /// The client version: `anvil/v{major}.{minor}.{patch}`
@@ -614,7 +614,7 @@ impl EthApi {
         if let Some(tx) = self.pool.get_transaction(hash) {
             return Ok(Some(tx.transaction.encoded_2718().into()));
         }
-        if let Some(tx) = self.backend.mined_transaction(hash) {
+        if let Some(tx) = self.backend.mined_signed_transaction(hash) {
             return Ok(Some(tx.encoded_2718().into()));
         }
         if let Some(fork) = self.get_fork() {
@@ -1139,7 +1139,8 @@ impl EthApi {
         let from = request.from.map(Ok).unwrap_or_else(|| {
             self.accounts()?.first().copied().ok_or(BlockchainError::NoSignerAvailable)
         })?;
-        let signature_gas = self.prepare_node_signature(&mut request, from, self.is_impersonated(from))?;
+        let signature_gas =
+            self.prepare_node_signature(&mut request, from, self.is_impersonated(from))?;
         let (nonce, on_chain_nonce) = self.request_nonce(&request, from).await?;
 
         if request.gas.is_none() {
@@ -2628,7 +2629,11 @@ impl EthApi {
                             .await?,
                         );
 
-                        let signature_gas = self.prepare_node_signature(&mut tx_req, from, self.is_impersonated(from))?;
+                        let signature_gas = self.prepare_node_signature(
+                            &mut tx_req,
+                            from,
+                            self.is_impersonated(from),
+                        )?;
                         // Estimate gas
                         if tx_req.gas.is_none()
                             && let Ok(gas) = self
@@ -3233,12 +3238,16 @@ impl EthApi {
 
     async fn restore_pq_signature(&self, tx: &mut AnyRpcTransaction) -> Result<()> {
         let AnyTxEnvelope::Seismic(envelope) = tx.0.inner.inner.inner() else { return Ok(()) };
-        if !envelope.signature().as_ecdsa().is_some_and(|sig| sig.r().is_zero() && sig.s().is_zero()) {
+        if !envelope
+            .signature()
+            .as_ecdsa()
+            .is_some_and(|sig| sig.r().is_zero() && sig.s().is_zero())
+        {
             return Ok(());
         }
         let hash = tx.tx_hash();
-        let raw = self.inner_raw_transaction(hash).await?
-            .ok_or(BlockchainError::DataUnavailable)?;
+        let raw =
+            self.inner_raw_transaction(hash).await?.ok_or(BlockchainError::DataUnavailable)?;
         let signed = TypedTransaction::decode_2718_exact(&raw)
             .map_err(|_| BlockchainError::FailedToDecodeSignedTransaction)?;
         let signer = tx.0.inner.inner.signer();
@@ -3247,7 +3256,9 @@ impl EthApi {
         }
         let signature = signed.seismic_signature();
         tx.0.inner.inner = Recovered::new_unchecked(
-            AnyTxEnvelope::Seismic(with_signature(envelope.clone(), signature)), signer);
+            AnyTxEnvelope::Seismic(with_signature(envelope.clone(), signature)),
+            signer,
+        );
         Ok(())
     }
 
@@ -3256,8 +3267,10 @@ impl EthApi {
         mut block: Option<AnyRpcBlock>,
         include: Option<bool>,
     ) -> Result<Option<AnyRpcBlock>> {
-        if include == Some(true) && let Some(block) = &mut block
-            && let BlockTransactions::Full(txs) = &mut block.0.inner.transactions {
+        if include == Some(true)
+            && let Some(block) = &mut block
+            && let BlockTransactions::Full(txs) = &mut block.0.inner.transactions
+        {
             for tx in txs {
                 self.restore_pq_signature(tx).await?;
             }
@@ -3277,11 +3290,18 @@ impl EthApi {
         }
         if request.transaction_type.is_some_and(|ty| !matches!(ty, 1 | 2 | SEISMIC_TX_TYPE_ID))
             || request.authorization_list.as_ref().is_some_and(|list| !list.is_empty())
-            || request.blob_versioned_hashes.is_some() || request.sidecar.is_some() {
-            return Err(BlockchainError::Message("transaction type or authorization list cannot carry an ML-DSA-65 signature".into()));
+            || request.blob_versioned_hashes.is_some()
+            || request.sidecar.is_some()
+        {
+            return Err(BlockchainError::Message(
+                "transaction type or authorization list cannot carry an ML-DSA-65 signature".into(),
+            ));
         }
-        if request.transaction_type.is_none() && request.gas_price.is_some()
-            && request.max_fee_per_gas.is_none() && request.max_priority_fee_per_gas.is_none() {
+        if request.transaction_type.is_none()
+            && request.gas_price.is_some()
+            && request.max_fee_per_gas.is_none()
+            && request.max_priority_fee_per_gas.is_none()
+        {
             request.inner.inner.transaction_type = Some(1);
             request.inner.inner.access_list.get_or_insert_with(Default::default);
         }
@@ -3324,11 +3344,14 @@ impl EthApi {
 
         let signature_gas = typed_tx.seismic_signature().intrinsic_gas();
         let classification = match &typed_tx {
-            TypedTransaction::Seismic(tx) if tx.tx().seismic_elements.signed_read =>
-                SeismicClassification::TrustedSeismic,
-            TypedTransaction::Seismic(_) => return Err(BlockchainError::Message(
-                "signed call must set signed_read=true".into(),
-            )),
+            TypedTransaction::Seismic(tx) if tx.tx().seismic_elements.signed_read => {
+                SeismicClassification::TrustedSeismic
+            }
+            TypedTransaction::Seismic(_) => {
+                return Err(BlockchainError::Message(
+                    "signed call must set signed_read=true".into(),
+                ));
+            }
             _ => SeismicClassification::Untrusted,
         };
         // The conversion verifies the signature and installs the recovered sender.

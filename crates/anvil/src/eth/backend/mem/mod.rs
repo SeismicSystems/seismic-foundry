@@ -1156,12 +1156,16 @@ impl Backend {
             for stored in &block.transactions {
                 let (tx, impersonated) = match stored {
                     SerializableTransactionType::TypedTransaction(tx) => (tx, false),
-                    SerializableTransactionType::MaybeImpersonatedTransaction(tx) =>
-                        (&tx.transaction, tx.is_impersonated()),
+                    SerializableTransactionType::MaybeImpersonatedTransaction(tx) => {
+                        (&tx.transaction, tx.is_impersonated())
+                    }
                 };
-                if tx.seismic_signature().is_pq() && (impersonated
-                    || matches!(tx, TypedTransaction::Seismic(tx) if tx.tx().seismic_elements.signed_read)
-                    || tx.recover().is_err() || tx.hash() != keccak256(tx.encoded_2718())) {
+                if tx.seismic_signature().is_pq()
+                    && (impersonated
+                        || matches!(tx, TypedTransaction::Seismic(tx) if tx.tx().seismic_elements.signed_read)
+                        || tx.recover().is_err()
+                        || tx.hash() != keccak256(tx.encoded_2718()))
+                {
                     return Err(BlockchainError::FailedToDecodeSignedTransaction);
                 }
             }
@@ -3496,7 +3500,7 @@ impl Backend {
     }
 
     /// The original signed transaction from local block storage.
-    pub fn mined_transaction(&self, hash: B256) -> Option<TypedTransaction> {
+    pub fn mined_signed_transaction(&self, hash: B256) -> Option<TypedTransaction> {
         let storage = self.blockchain.storage.read();
         let MinedTransaction { info, block_hash, .. } = storage.transactions.get(&hash)?;
         let block = storage.blocks.get(block_hash)?;
@@ -3829,7 +3833,9 @@ impl TransactionValidator for Backend {
             0,
             authorization_count as u64,
         );
-        let minimum = gas.initial_gas.max(gas.floor_gas)
+        let minimum = gas
+            .initial_gas
+            .max(gas.floor_gas)
             .saturating_add(tx.seismic_signature().intrinsic_gas());
         if tx.gas_limit() < minimum {
             return Err(InvalidTransactionError::GasTooLow);
