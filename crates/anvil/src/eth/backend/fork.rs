@@ -360,6 +360,13 @@ impl ClientFork {
         Ok(None)
     }
 
+    pub async fn raw_transaction_by_hash(
+        &self,
+        hash: B256,
+    ) -> Result<Option<Bytes>, TransportError> {
+        self.provider().get_raw_transaction_by_hash(hash).await
+    }
+
     pub async fn transaction_by_hash(
         &self,
         hash: B256,

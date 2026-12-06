@@ -1428,6 +1428,14 @@ async fn test_seismic_node_signs_for_pq_dev_accounts() {
         },
         ..Default::default()
     };
+    let mut legacy = request.clone();
+    legacy.inner.transaction_type = Some(0);
+    legacy.inner.gas_price = Some(20_000_000_000);
+    legacy.inner.max_fee_per_gas = None;
+    legacy.inner.max_priority_fee_per_gas = None;
+    assert!(api.sign_transaction(WithOtherFields::new(legacy.clone())).await.is_err());
+    assert!(api.send_transaction(WithOtherFields::new(legacy)).await.is_err());
+
     let hash = api.send_transaction(WithOtherFields::new(request)).await.unwrap();
     api.mine_one().await;
     let receipt = api.transaction_receipt(hash).await.unwrap().unwrap();
