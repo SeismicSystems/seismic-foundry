@@ -20,7 +20,7 @@ use alloy_consensus::BlockHeader;
 use alloy_genesis::Genesis;
 use alloy_network::TransactionResponse;
 use alloy_op_hardforks::OpHardfork;
-use alloy_primitives::{BlockNumber, TxHash, U256, hex, map::HashMap, utils::Unit};
+use alloy_primitives::{Address, B256, BlockNumber, TxHash, U256, hex, map::HashMap, utils::Unit};
 use alloy_provider::Provider;
 use alloy_rpc_types::{Block, BlockNumberOrTag};
 use alloy_signer::Signer;
@@ -68,7 +68,10 @@ use yansi::Paint;
 pub use foundry_common::version::SHORT_VERSION as VERSION_MESSAGE;
 use foundry_evm::traces::{CallTraceDecoderBuilder, identifier::SignaturesIdentifier};
 
-use seismic_prelude::foundry::{AnyNetwork, CfgEnv, OpTransaction, SpecId};
+use seismic_prelude::{
+    client::PqSigner,
+    foundry::{AnyNetwork, CfgEnv, OpTransaction, SpecId},
+};
 
 /// Default port the rpc will open
 pub const NODE_PORT: u16 = 8545;
@@ -78,6 +81,10 @@ pub const CHAIN_ID: u64 = 31337;
 pub const DEFAULT_GAS_LIMIT: u64 = 30_000_000;
 /// Default mnemonic for dev accounts
 pub const DEFAULT_MNEMONIC: &str = "test test test test test test test test test test test junk";
+
+/// Derivation path of the post-quantum (ML-DSA-65) accounts of a mnemonic, as Seismic SDKs and
+/// reth's dev genesis derive them: the BIP-32 key at `m/44'/5124'/0'/0'/{index}'` is the seed.
+pub const PQ_DERIVATION_PATH: &str = "m/44'/5124'/0'/0'/";
 
 /// The default IPC endpoint
 pub const DEFAULT_IPC_ENDPOINT: &str =
@@ -125,6 +132,10 @@ pub struct NodeConfig {
     pub genesis_block_number: Option<u64>,
     /// Signer accounts that can sign messages/transactions from the EVM node
     pub signer_accounts: Vec<PrivateKeySigner>,
+    /// Seeds of the mnemonic's post-quantum (ML-DSA-65) dev accounts, see [`PQ_DERIVATION_PATH`].
+    /// Indexed by the corresponding ECDSA account so funding and unlocking can be configured
+    /// independently.
+    pub pq_mnemonic_seeds: HashMap<Address, B256>,
     /// Configured block time for the EVM chain. Use `None` to mine a new block for every tx
     pub block_time: Option<Duration>,
     /// Disable auto, interval mining mode uns use `MiningMode::None` instead
@@ -249,6 +260,18 @@ Private Keys
         for (idx, wallet) in self.genesis_accounts.iter().enumerate() {
             let hex = hex::encode(wallet.credential().to_bytes());
             let _ = write!(s, "\n({idx}) 0x{hex}");
+        }
+
+        let _ = write!(
+            s,
+            r#"
+
+Post-Quantum (ML-DSA-65) Accounts and Seeds
+==================
+"#
+        );
+        for (idx, (seed, signer)) in self.pq_genesis_accounts().iter().enumerate() {
+            let _ = write!(s, "\nPQ {idx}: {} ({balance} ETH) seed {seed}", signer.address());
         }
 
         if let Some(generator) = &self.account_generator {
@@ -439,6 +462,7 @@ impl NodeConfig {
         Self {
             genesis_accounts: vec![],
             signer_accounts: vec![],
+            pq_mnemonic_seeds: HashMap::default(),
             disable_default_create2_deployer: true,
             ..Default::default()
         }
@@ -448,10 +472,13 @@ impl NodeConfig {
 impl Default for NodeConfig {
     fn default() -> Self {
         // generate some random wallets
-        let genesis_accounts = AccountGenerator::new(10)
-            .phrase(DEFAULT_MNEMONIC)
-            .generate()
-            .expect("Invalid mnemonic.");
+        let generator = AccountGenerator::new(10).phrase(DEFAULT_MNEMONIC);
+        let genesis_accounts = generator.generate().expect("Invalid mnemonic.");
+        let pq_mnemonic_seeds = genesis_accounts
+            .iter()
+            .map(|signer| signer.address())
+            .zip(generator.generate_pq_seeds().expect("Invalid mnemonic."))
+            .collect();
         Self {
             chain_id: None,
             gas_limit: None,
@@ -460,6 +487,7 @@ impl Default for NodeConfig {
             gas_price: None,
             hardfork: None,
             signer_accounts: genesis_accounts.clone(),
+            pq_mnemonic_seeds,
             genesis_timestamp: None,
             genesis_block_number: None,
             genesis_accounts,
@@ -761,8 +789,29 @@ impl NodeConfig {
     /// so that `genesis_accounts == accounts`
     pub fn with_account_generator(mut self, generator: AccountGenerator) -> eyre::Result<Self> {
         let accounts = generator.generate()?;
+        self.pq_mnemonic_seeds = accounts
+            .iter()
+            .map(|signer| signer.address())
+            .zip(generator.generate_pq_seeds()?)
+            .collect();
         self.account_generator = Some(generator);
         Ok(self.with_signer_accounts(accounts.clone()).with_genesis_accounts(accounts))
+    }
+
+    /// The post-quantum (ML-DSA-65) dev accounts, funded with `genesis_balance` next to the ECDSA
+    /// genesis accounts: the mnemonic's (see [`PQ_DERIVATION_PATH`]), then one seeded from each
+    /// ECDSA genesis key. Each comes with its seed.
+    pub fn pq_genesis_accounts(&self) -> Vec<(B256, PqSigner)> {
+        self.pq_accounts_for(&self.genesis_accounts)
+    }
+
+    pub(crate) fn pq_accounts_for(&self, accounts: &[PrivateKeySigner]) -> Vec<(B256, PqSigner)> {
+        accounts
+            .iter()
+            .filter_map(|wallet| self.pq_mnemonic_seeds.get(&wallet.address()).copied())
+            .chain(accounts.iter().map(|wallet| wallet.to_bytes()))
+            .map(|seed| (seed, PqSigner::from_seed(&seed.0)))
+            .collect()
     }
 
     /// Sets the balance of the genesis accounts in the genesis block
@@ -1163,7 +1212,12 @@ impl NodeConfig {
             number: self.get_genesis_number(),
             timestamp: self.get_genesis_timestamp(),
             balance: self.genesis_balance,
-            accounts: self.genesis_accounts.iter().map(|acc| acc.address()).collect(),
+            accounts: self
+                .genesis_accounts
+                .iter()
+                .map(|acc| acc.address())
+                .chain(self.pq_genesis_accounts().iter().map(|(_, signer)| signer.address()))
+                .collect(),
             genesis_init: self.genesis.clone(),
         };
 
@@ -1674,6 +1728,17 @@ impl AccountGenerator {
             wallets.push(wallet)
         }
         Ok(wallets)
+    }
+
+    /// The seeds of the mnemonic's post-quantum (ML-DSA-65) accounts, at [`PQ_DERIVATION_PATH`].
+    pub fn generate_pq_seeds(&self) -> eyre::Result<Vec<B256>> {
+        let builder = MnemonicBuilder::<English>::default().phrase(self.phrase.as_str());
+        (0..self.amount)
+            .map(|idx| {
+                let path = format!("{PQ_DERIVATION_PATH}{idx}'");
+                Ok(builder.clone().derivation_path(path)?.build()?.to_bytes())
+            })
+            .collect()
     }
 }
 
