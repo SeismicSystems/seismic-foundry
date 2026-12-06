@@ -14,6 +14,8 @@ use revm::primitives::{
 };
 pub use revm::state::EvmState as StateChangeset;
 
+use seismic_alloy_consensus::{ML_DSA_65_SIGNATURE_GAS, SeismicTxEnvelope};
+use seismic_crypto::pq::TxIoKeypair;
 use seismic_prelude::foundry::{AnyTxEnvelope, SeismicTransactionRequest};
 
 /// Hints to the compiler that this is a cold path, i.e. unlikely to be taken.
@@ -121,13 +123,40 @@ pub fn get_function<'a>(
 
 /// Configures the env for the given RPC transaction.
 /// Accounts for an impersonated transaction by resetting the `env.tx.caller` field to `tx.from`.
-pub fn configure_tx_env(env: &mut EnvMut<'_>, tx: &Transaction<AnyTxEnvelope>) {
-    let from = tx.from();
-    if let AnyTxEnvelope::Seismic(tx) = &tx.inner.inner()
-        && tx.as_seismic().is_none()
-    {
-        configure_tx_req_env(env, &tx.clone().into(), Some(from)).expect("cannot fail");
-    }
+pub fn configure_tx_env(env: &mut EnvMut<'_>, tx: &Transaction<AnyTxEnvelope>) -> eyre::Result<()> {
+    let AnyTxEnvelope::Seismic(envelope) = tx.inner.inner() else {
+        return Ok(());
+    };
+    let mut request: SeismicTransactionRequest = envelope.clone().into();
+    request.from = Some(tx.from());
+    let wire_input = if envelope.as_seismic().is_some() {
+        let input = request.input.input().cloned();
+        request.inner =
+            request.to_transaction_request(TxIoKeypair::well_known().secret_key()).map_err(
+                |err| eyre::eyre!("cannot replay shielded input with the dev node key: {err}"),
+            )?;
+        input
+    } else {
+        None
+    };
+    configure_tx_req_env(env, &request, Some(tx.from()))?;
+    env.tx.wire_input = wire_input;
+    let signature = envelope.signature();
+    // A remote node's default transaction view retains the sender and hash but redacts PQ
+    // signatures to zero ECDSA fields. This is a local replay of an RPC response.
+    env.tx.signature_gas =
+        if matches!(
+            envelope,
+            SeismicTxEnvelope::Eip2930(_)
+                | SeismicTxEnvelope::Eip1559(_)
+                | SeismicTxEnvelope::Seismic(_)
+        ) && signature.as_ecdsa().is_some_and(|sig| sig.r().is_zero() && sig.s().is_zero())
+        {
+            ML_DSA_65_SIGNATURE_GAS
+        } else {
+            signature.intrinsic_gas()
+        };
+    Ok(())
 }
 
 /// Configures the env for the given RPC transaction request.
@@ -149,6 +178,8 @@ pub fn configure_tx_req_env(
     {
         eyre::bail!("Explicit gas payment requires a Seismic transaction");
     }
+    env.tx.signature_gas = 0;
+    env.tx.wire_input = None;
     env.tx.tx_type = tx_type;
     env.tx.gas_payment = alloy_evm::tx::gas_payment_to_env(tx.gas_payment);
     env.tx.signed_read = tx.seismic_elements.as_ref().is_some_and(|elements| elements.signed_read);
@@ -182,7 +213,7 @@ pub fn configure_tx_req_env(
     // If the transaction is impersonated, we need to set the caller to the from
     // address Ref: https://github.com/foundry-rs/foundry/issues/9541
     env.tx.base.caller =
-        impersonated_from.unwrap_or(from.ok_or_else(|| eyre::eyre!("missing `from` field"))?);
+        impersonated_from.or(from).ok_or_else(|| eyre::eyre!("missing `from` field"))?;
     env.tx.base.gas_limit = gas.ok_or_else(|| eyre::eyre!("missing `gas` field"))?;
     env.tx.base.nonce = nonce.unwrap_or_default();
     env.tx.base.value = value.unwrap_or_default();
@@ -204,4 +235,37 @@ pub fn configure_tx_req_env(
     env.tx.set_signed_authorization(authorization_list.clone().unwrap_or_default());
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{AsEnvMut, Env};
+    use alloy_consensus::{Signed, TxEip1559, transaction::Recovered};
+    use seismic_alloy_consensus::SeismicSignature;
+
+    #[test]
+    fn replay_rpc_view_charges_pq_and_resets_for_an_unsigned_request() {
+        let sender = Address::repeat_byte(0x33);
+        let body = TxEip1559 { gas_limit: 130_000, nonce: 7, ..Default::default() };
+        let signed =
+            Signed::new_unchecked(body, SeismicSignature::dummy_ecdsa(), B256::repeat_byte(0x55));
+        let tx = Transaction::from_transaction(
+            Recovered::new_unchecked(
+                AnyTxEnvelope::Seismic(SeismicTxEnvelope::Eip1559(signed)),
+                sender,
+            ),
+            Default::default(),
+        );
+        let mut env = Env::default_with_spec_id(Default::default());
+        configure_tx_env(&mut env.as_env_mut(), &tx).unwrap();
+        assert_eq!(env.tx.signature_gas, ML_DSA_65_SIGNATURE_GAS);
+        assert_eq!(env.tx.base.caller, sender);
+        assert_eq!(env.tx.base.nonce, 7);
+        let mut unsigned = SeismicTransactionRequest::default();
+        unsigned.gas = Some(21_000);
+        configure_tx_req_env(&mut env.as_env_mut(), &unsigned, Some(sender)).unwrap();
+        assert_eq!(env.tx.signature_gas, 0);
+        assert!(env.tx.wire_input.is_none());
+    }
 }

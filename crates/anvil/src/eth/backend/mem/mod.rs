@@ -8,7 +8,7 @@ use crate::{
     eth::{
         backend::{
             cheats::CheatsManager,
-            db::{Db, MaybeFullDatabase, SerializableState},
+            db::{Db, MaybeFullDatabase, SerializableState, SerializableTransactionType},
             env::Env,
             executor::{ExecutedTransactions, TransactionExecutor},
             fork::ClientFork,
@@ -42,7 +42,7 @@ use alloy_consensus::{
     transaction::Recovered,
 };
 use alloy_eips::{
-    eip1559::BaseFeeParams, eip4844::kzg_to_versioned_hash, eip7840::BlobParams,
+    Encodable2718, eip1559::BaseFeeParams, eip4844::kzg_to_versioned_hash, eip7840::BlobParams,
     eip7910::SystemContract,
 };
 use alloy_evm::{
@@ -112,7 +112,7 @@ use revm::{
         result::{ExecutionResult, HaltReason, Output, ResultAndState},
     },
     database::{CacheDB, WrapDatabaseRef},
-    interpreter::InstructionResult,
+    interpreter::{InstructionResult, gas::calculate_initial_tx_gas},
     precompile::{
         PrecompileId, PrecompileSpecId, Precompiles,
         secp256r1::{P256VERIFY, P256VERIFY_ADDRESS, P256VERIFY_BASE_GAS_FEE},
@@ -121,7 +121,7 @@ use revm::{
     primitives::{FlaggedStorage, KECCAK_EMPTY, hardfork::SpecId as RevmSpecId},
     state::AccountInfo,
 };
-use seismic_alloy_consensus::{SeismicSignature, SeismicSignedTx, WireGas};
+use seismic_alloy_consensus::SeismicSignedTx;
 use seismic_crypto::pq::TxIoKeypair;
 use std::{
     collections::BTreeMap,
@@ -1150,6 +1150,26 @@ impl Backend {
 
     /// Apply [SerializableState] data to the backend storage.
     pub async fn load_state(&self, state: SerializableState) -> Result<bool, BlockchainError> {
+        // Check PQ envelopes before installing any part of a dump. Impersonation uses
+        // an ECDSA placeholder and must never replace a PQ transaction's verified sender.
+        for block in &state.blocks {
+            for stored in &block.transactions {
+                let (tx, impersonated) = match stored {
+                    SerializableTransactionType::TypedTransaction(tx) => (tx, false),
+                    SerializableTransactionType::MaybeImpersonatedTransaction(tx) => {
+                        (&tx.transaction, tx.is_impersonated())
+                    }
+                };
+                if tx.seismic_signature().is_pq()
+                    && (impersonated
+                        || matches!(tx, TypedTransaction::Seismic(tx) if tx.tx().seismic_elements.signed_read)
+                        || tx.recover().is_err()
+                        || tx.hash() != keccak256(tx.encoded_2718()))
+                {
+                    return Err(BlockchainError::FailedToDecodeSignedTransaction);
+                }
+            }
+        }
         // load the blocks and transactions into the storage
         self.blockchain.storage.write().load_blocks(state.blocks.clone());
         self.blockchain.storage.write().load_transactions(state.transactions.clone());
@@ -3479,12 +3499,12 @@ impl Backend {
         Ok(None)
     }
 
-    /// The signature of a mined transaction, ECDSA or ML-DSA-65.
-    pub fn mined_transaction_signature(&self, hash: B256) -> Option<SeismicSignature> {
+    /// The original signed transaction from local block storage.
+    pub fn mined_signed_transaction(&self, hash: B256) -> Option<TypedTransaction> {
         let storage = self.blockchain.storage.read();
         let MinedTransaction { info, block_hash, .. } = storage.transactions.get(&hash)?;
         let block = storage.blocks.get(block_hash)?;
-        Some(block.transactions.get(info.transaction_index as usize)?.seismic_signature())
+        Some(block.transactions.get(info.transaction_index as usize)?.transaction.clone())
     }
 
     pub fn mined_transaction_by_hash(&self, hash: B256) -> Option<AnyRpcTransaction> {
@@ -3798,21 +3818,31 @@ impl TransactionValidator for Backend {
             }
         }
 
+        // Use the execution fork's rules, including EIP-7702 authorizations and EIP-3860.
+        // Seismic ignores access lists and meters the signed wire input.
+        let authorization_count = match &tx.transaction {
+            TypedTransaction::Seismic(tx) => tx.tx().authorization_list.len(),
+            TypedTransaction::EIP7702(tx) => tx.tx().authorization_list.len(),
+            _ => 0,
+        };
+        let gas = calculate_initial_tx_gas(
+            env.evm_env.cfg_env.spec.into_eth_spec(),
+            tx.data(),
+            tx.kind().is_create(),
+            0,
+            0,
+            authorization_count as u64,
+        );
+        let minimum = gas
+            .initial_gas
+            .max(gas.floor_gas)
+            .saturating_add(tx.seismic_signature().intrinsic_gas());
+        if tx.gas_limit() < minimum {
+            return Err(InvalidTransactionError::GasTooLow);
+        }
+
         // Balance and fee related checks
         if !self.disable_pool_balance_checks {
-            // Gas limit validation: the intrinsic gas and EIP-7623 floor of the signed input (the
-            // ciphertext of a Seismic tx), plus the signature gas (84,176 for ML-DSA-65), as reth's
-            // pool requires.
-            let wire_gas = WireGas::new(
-                tx.data(),
-                tx.kind().is_create(),
-                tx.seismic_signature().intrinsic_gas(),
-            );
-            if tx.gas_limit() < wire_gas.pool_minimum().max(MIN_TRANSACTION_GAS as u64) {
-                warn!(target: "backend", "[{:?}] gas too low", tx.hash());
-                return Err(InvalidTransactionError::GasTooLow);
-            }
-
             // Check tx gas limit against block gas limit, if block gas limit is set.
             if !env.evm_env.cfg_env.disable_block_gas_limit
                 && tx.gas_limit() > env.evm_env.block_env.gas_limit
