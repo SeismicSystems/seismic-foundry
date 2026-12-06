@@ -551,14 +551,17 @@ impl BundledState {
                     })
                     .collect::<Result<Vec<_>>>()?;
 
-                // Encrypt shielded transactions in-place in the sequence so that
+                // Save the same encrypted request that will be broadcast so that
                 // checkpoint saves (broadcast/) record encrypted calldata, not plaintext.
                 // Plaintext is preserved in `plaintext_input` for cache/ (--resume).
                 // Arguments are also redacted in broadcast/ with plaintext kept in cache/.
                 if has_any_shielded {
-                    let (network_pk, block_hash, block_number) =
-                        seismic_info.as_ref().expect("seismic info fetched above");
-                    for tx_meta in sequence.transactions.iter_mut().skip(already_broadcasted) {
+                    for (tx_meta, (kind, _)) in sequence
+                        .transactions
+                        .iter_mut()
+                        .skip(already_broadcasted)
+                        .zip(&transactions)
+                    {
                         if tx_meta.has_shielded_args {
                             // Save and redact arguments
                             if let Some(ref args) = tx_meta.arguments {
@@ -569,24 +572,15 @@ impl BundledState {
                                 ));
                             }
 
-                            if let Some(unsigned_tx) = tx_meta.transaction.as_unsigned_mut() {
-                                // Save plaintext before encrypting
+                            if let Some(unsigned_tx) = tx_meta.transaction.as_unsigned_mut()
+                                && let SendTransactionKind::Raw(encrypted, _)
+                                | SendTransactionKind::Unlocked(encrypted) = kind
+                            {
+                                // Preserve the local resume input before replacing the public copy.
                                 tx_meta.plaintext_input =
                                     unsigned_tx.inner.inner.input.input().cloned();
 
-                                // Set gas (same logic as the send iteration above)
-                                let legacy_gas_price = gas_price.unwrap_or_else(|| {
-                                    eip1559_fees.expect("was set above").max_fee_per_gas
-                                });
-                                unsigned_tx.set_gas_price(legacy_gas_price);
-                                unsigned_tx.set_chain_id(sequence.chain);
-
-                                encrypt_transaction_for_seismic(
-                                    unsigned_tx,
-                                    network_pk,
-                                    *block_hash,
-                                    *block_number,
-                                )?;
+                                *unsigned_tx = encrypted.clone();
                             }
                         }
                     }

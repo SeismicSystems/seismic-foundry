@@ -1198,12 +1198,11 @@ impl EthApi {
     /// Handler for ETH RPC call: `eth_sendRawTransaction`
     pub async fn send_raw_transaction(&self, tx: Bytes) -> Result<TxHash> {
         node_info!("eth_sendRawTransaction");
-        let mut data = tx.as_ref();
-        if data.is_empty() {
+        if tx.is_empty() {
             return Err(BlockchainError::EmptyRawTransactionData);
         }
 
-        let transaction = TypedTransaction::decode_2718(&mut data)
+        let transaction = TypedTransaction::decode_2718_exact(&tx)
             .map_err(|_| BlockchainError::FailedToDecodeSignedTransaction)?;
 
         self.ensure_typed_transaction_supported(&transaction)?;
@@ -2566,8 +2565,7 @@ impl EthApi {
 
                 let pending = match tx_data {
                     TransactionData::Raw(bytes) => {
-                        let mut data = bytes.as_ref();
-                        let decoded = TypedTransaction::decode_2718(&mut data)
+                        let decoded = TypedTransaction::decode_2718_exact(&bytes)
                             .map_err(|_| BlockchainError::FailedToDecodeSignedTransaction)?;
                         PendingTransaction::new(decoded)?
                     }
@@ -3193,8 +3191,13 @@ impl EthApi {
                 // eth_call / estimateGas legitimately accept signed-read seismic txs, so decode
                 // permissively here. Tx/block ingress uses the strict `decode_2718`, which rejects
                 // signed reads to prevent replay-as-write.
-                TypedTransaction::decode_2718_permit_seismic_calls(&mut bytes.as_ref())
-                    .map_err(|_| BlockchainError::FailedToDecodeSignedTransaction)?
+                let mut input = bytes.as_ref();
+                let tx = TypedTransaction::decode_2718_permit_seismic_calls(&mut input)
+                    .map_err(|_| BlockchainError::FailedToDecodeSignedTransaction)?;
+                if !input.is_empty() {
+                    return Err(BlockchainError::FailedToDecodeSignedTransaction);
+                }
+                tx
             }
             SeismicCallRequest::TransactionRequest(_) => {
                 return Err(BlockchainError::Message(
