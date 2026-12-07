@@ -123,7 +123,9 @@ pub fn get_function<'a>(
 /// Accounts for an impersonated transaction by resetting the `env.tx.caller` field to `tx.from`.
 pub fn configure_tx_env(env: &mut EnvMut<'_>, tx: &Transaction<AnyTxEnvelope>) {
     let from = tx.from();
-    if let AnyTxEnvelope::Ethereum(tx) = &tx.inner.inner() {
+    if let AnyTxEnvelope::Seismic(tx) = &tx.inner.inner()
+        && tx.as_seismic().is_none()
+    {
         configure_tx_req_env(env, &tx.clone().into(), Some(from)).expect("cannot fail");
     }
 }

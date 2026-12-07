@@ -652,7 +652,7 @@ async fn can_remove_pool_transactions() {
         spawn(NodeConfig::test().with_blocktime(Some(Duration::from_secs(5)))).await;
 
     let wallet = handle.dev_wallets().next().unwrap();
-    let signer: EthereumWallet = wallet.clone().into();
+    let signer = EthereumWallet::from_ecdsa_signer(wallet.clone());
     let from = wallet.address();
 
     let provider = http_provider_with_signer(&handle.http_endpoint(), signer);
