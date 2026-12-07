@@ -143,8 +143,9 @@ impl ExtTester {
         // Export vyper and forge in test command - workaround for snekmate venom tests.
         if let Some(vyper) = &prj.inner.project().compiler.vyper {
             let vyper_dir = vyper.path.parent().expect("vyper path should have a parent");
-            let forge_bin = prj.exe_root.join(format!("../forge{}", env::consts::EXE_SUFFIX));
-            let forge_dir = forge_bin.parent().expect("forge path should have a parent");
+            let forge_dir = Path::new(test_cmd.cmd.get_program())
+                .parent()
+                .expect("forge path should have a parent");
 
             let existing_path = std::env::var_os("PATH").unwrap_or_default();
             let mut new_paths = vec![vyper_dir.to_path_buf(), forge_dir.to_path_buf()];
@@ -710,7 +711,9 @@ impl TestProject {
 
     /// Returns the path to the forge executable.
     pub fn forge_bin(&self) -> Command {
-        let forge = self.exe_root.join(format!("../sforge{}", env::consts::EXE_SUFFIX));
+        let forge = env::var_os("CARGO_BIN_EXE_sforge")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| self.exe_root.join(format!("../sforge{}", env::consts::EXE_SUFFIX)));
         let forge = forge.canonicalize().unwrap_or_else(|_| forge.clone());
         let mut cmd = Command::new(forge);
         cmd.current_dir(self.inner.root());

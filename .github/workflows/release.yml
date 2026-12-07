@@ -20,7 +20,7 @@ jobs:
     permissions:
       contents: write
     name: Prepare release
-    runs-on: ubuntu-latest
+    runs-on: depot-ubuntu-24.04
     timeout-minutes: 30
     outputs:
       tag_name: ${{ steps.release_info.outputs.tag_name }}
@@ -103,7 +103,7 @@ jobs:
           # `target`: Rust build target triple
           # `platform` and `arch`: Used in tarball names
           # `svm`: target platform to use for the Solc binary: https://github.com/roynalnaruto/svm-rs/blob/84cbe0ac705becabdc13168bae28a45ad2299749/svm-builds/build.rs#L4-L24
-          - runner: ubuntu-22.04
+          - runner: depot-ubuntu-22.04-8
             target: x86_64-unknown-linux-gnu
             svm_target_platform: linux-amd64
             platform: linux
@@ -128,7 +128,7 @@ jobs:
           #   svm_target_platform: linux-aarch64
           #   platform: alpine
           #   arch: arm64
-          - runner: macos-14-large
+          - runner: macos-15-large
             target: x86_64-apple-darwin
             svm_target_platform: macosx-amd64
             platform: darwin
@@ -153,6 +153,10 @@ jobs:
         with:
           key: ${{ matrix.target }}
           cache-on-failure: true
+
+      - name: Install libudev development files
+        if: matrix.target == 'x86_64-unknown-linux-gnu'
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libudev-dev
 
       - name: Apple M1 setup
         if: matrix.target == 'aarch64-apple-darwin'
@@ -297,7 +301,7 @@ jobs:
     permissions:
       contents: write
     name: Release cleanup
-    runs-on: ubuntu-latest
+    runs-on: depot-ubuntu-24.04
     timeout-minutes: 30
     needs: release
     if: always()
@@ -323,7 +327,7 @@ jobs:
   # If any of the jobs fail, this will create a high-priority issue to signal so.
   issue:
     name: Open an issue
-    runs-on: ubuntu-latest
+    runs-on: depot-ubuntu-24.04
     # TODO(samlaf): add back release-docker step if we ever uncomment it above.
     needs: [prepare, release, cleanup]
     if: failure()
