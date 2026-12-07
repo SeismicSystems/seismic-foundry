@@ -16,7 +16,7 @@ env:
 
 jobs:
   rustfmt:
-    runs-on: ubuntu-latest
+    runs-on: depot-ubuntu-24.04
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@v4
@@ -26,10 +26,13 @@ jobs:
       - run: cargo fmt --all --check
 
   build:
-    runs-on: large-github-runner
+    runs-on: depot-ubuntu-24.04-16
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
+      - &install-libudev
+        name: Install libudev development files
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libudev-dev
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
@@ -41,10 +44,11 @@ jobs:
           RUSTFLAGS: -Dwarnings
 
   clippy:
-    runs-on: ubuntu-latest
+    runs-on: depot-ubuntu-24.04-8
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v5
+      - *install-libudev
       - uses: dtolnay/rust-toolchain@clippy
       - uses: Swatinem/rust-cache@v2
         with:
@@ -55,10 +59,11 @@ jobs:
         #   RUSTFLAGS: -Dwarnings
 
   test:
-    runs-on: large-github-runner
+    runs-on: depot-ubuntu-24.04-16
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
+      - *install-libudev
       - uses: dtolnay/rust-toolchain@stable
       - uses: taiki-e/install-action@nextest
       - uses: Swatinem/rust-cache@v2
