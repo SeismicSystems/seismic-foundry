@@ -235,24 +235,53 @@ impl NodeConfig {
             "https://github.com/SeismicSystems/seismic-foundry".rgb(172, 103, 42)
         );
 
+        let balance = alloy_primitives::utils::format_ether(self.genesis_balance);
+        let pq_accounts = self.pq_genesis_accounts();
+
         let _ = write!(
             s,
             r#"
 
-Available Accounts
+Available Accounts (Post-Quantum ML-DSA-65)
 ==================
 "#
         );
-        let balance = alloy_primitives::utils::format_ether(self.genesis_balance);
-        for (idx, wallet) in self.genesis_accounts.iter().enumerate() {
-            write!(s, "\n({idx}) {} ({balance} ETH)", wallet.address()).unwrap();
+        for (idx, (_, signer)) in pq_accounts.iter().enumerate() {
+            let _ = write!(s, "\n({idx}) {} ({balance} ETH)", signer.address());
         }
 
         let _ = write!(
             s,
             r#"
 
-Private Keys
+Seeds (Post-Quantum ML-DSA-65)
+==================
+"#
+        );
+        for (idx, (seed, _)) in pq_accounts.iter().enumerate() {
+            let _ = write!(s, "\n({idx}) {seed}");
+        }
+
+        let _ = write!(
+            s,
+            r#"
+
+Available Accounts (Legacy ECDSA)
+==================
+"#
+        );
+        for (idx, wallet) in self.genesis_accounts.iter().enumerate() {
+            write!(s, "\n({idx}) {} ({balance} ETH)", wallet.address()).unwrap();
+        }
+
+        // Keep this header starting with "Private Keys" and last among `(`-prefixed sections:
+        // `alloy-node-bindings` enables key parsing on `line.starts_with("Private Keys")` and
+        // treats every subsequent `(`-prefixed line until "Listening on" as an ECDSA secret key.
+        let _ = write!(
+            s,
+            r#"
+
+Private Keys (Legacy ECDSA)
 ==================
 "#
         );
@@ -262,18 +291,6 @@ Private Keys
             let _ = write!(s, "\n({idx}) 0x{hex}");
         }
 
-        let _ = write!(
-            s,
-            r#"
-
-Post-Quantum (ML-DSA-65) Accounts and Seeds
-==================
-"#
-        );
-        for (idx, (seed, signer)) in self.pq_genesis_accounts().iter().enumerate() {
-            let _ = write!(s, "\nPQ {idx}: {} ({balance} ETH) seed {seed}", signer.address());
-        }
-
         if let Some(generator) = &self.account_generator {
             let _ = write!(
                 s,
@@ -281,8 +298,9 @@ Post-Quantum (ML-DSA-65) Accounts and Seeds
 
 Wallet
 ==================
-Mnemonic:          {}
-Derivation path:   {}
+Mnemonic:              {}
+Derivation path:       {}
+PQ derivation path:    {PQ_DERIVATION_PATH}
 "#,
                 generator.phrase,
                 generator.get_derivation_path()
@@ -1788,5 +1806,34 @@ mod tests {
         assert!(!config.is_state_history_supported());
         let config = PruneStateHistoryConfig::from_args(Some(Some(10)));
         assert!(config.is_state_history_supported());
+    }
+
+    #[test]
+    fn test_banner_displays_pq_and_legacy_accounts_symmetrically() {
+        let config = NodeConfig::default();
+        let banner = config.as_string(None);
+
+        assert!(banner.contains("Available Accounts (Post-Quantum ML-DSA-65)"));
+        assert!(banner.contains("Seeds (Post-Quantum ML-DSA-65)"));
+        assert!(banner.contains("Available Accounts (Legacy ECDSA)"));
+        assert!(banner.contains("Private Keys (Legacy ECDSA)"));
+
+        // Verify `alloy-node-bindings` parsing compatibility: every `(`-prefixed line after a
+        // line starting with "Private Keys" must be one of the legacy ECDSA 32-byte private keys.
+        let mut in_private_keys = false;
+        let mut parsed_keys = Vec::new();
+        for line in banner.lines() {
+            if line.starts_with("Private Keys") {
+                in_private_keys = true;
+                continue;
+            }
+            if in_private_keys && line.starts_with('(') {
+                let key_hex = line.split("0x").last().unwrap().trim();
+                let bytes = hex::decode(key_hex).expect("valid 32-byte private key hex");
+                assert_eq!(bytes.len(), 32);
+                parsed_keys.push(bytes);
+            }
+        }
+        assert_eq!(parsed_keys.len(), config.genesis_accounts.len());
     }
 }
