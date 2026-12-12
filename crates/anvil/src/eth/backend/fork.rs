@@ -34,7 +34,7 @@ use std::{sync::Arc, time::Duration};
 use tokio::sync::RwLock as AsyncRwLock;
 
 use seismic_prelude::foundry::{
-    AnyRpcBlock, AnyRpcTransaction, SimulatePayload, TransactionRequest,
+    AnyRpcBlock, AnyRpcTransaction, SeismicCallRequest, SimulatePayload, TransactionRequest,
 };
 
 /// Represents a fork of a remote client
@@ -201,25 +201,32 @@ impl ClientFork {
         Ok(res)
     }
 
+    pub async fn signed_call(
+        &self,
+        request: SeismicCallRequest,
+        block: BlockNumber,
+    ) -> Result<Bytes, TransportError> {
+        self.provider().client().request("eth_call", (request, block)).await
+    }
+
+    pub async fn estimate_signed_gas(
+        &self,
+        request: SeismicCallRequest,
+        block: BlockNumber,
+    ) -> Result<U256, TransportError> {
+        self.provider().client().request("eth_estimateGas", (request, block)).await
+    }
+
     /// Sends `eth_simulateV1`
     pub async fn simulate_v1(
         &self,
-        _request: &SimulatePayload,
-        _block: Option<BlockNumber>,
+        request: &SimulatePayload,
+        block: Option<BlockNumber>,
     ) -> Result<Vec<SimulatedBlock<AnyRpcBlock>>, TransportError> {
-        unimplemented!("TODO: implement seismic simulate");
-        /*
-        // TODO(christian): need to implement a separate simulate call for seismic tx,
-        // because otherwise we need to re-fork alloy...
-        let mut simulate_call = self.provider().simulate(request);
-        if let Some(n) = block {
-            simulate_call = simulate_call.number(n.as_number().unwrap());
-        }
-
-        let res = simulate_call.await?;
-
-        Ok(res)
-        */
+        self.provider()
+            .client()
+            .request("eth_simulateV1", (request, block.unwrap_or_default()))
+            .await
     }
 
     /// Sends `eth_estimateGas`
@@ -358,6 +365,13 @@ impl ClientFork {
             }
         }
         Ok(None)
+    }
+
+    pub async fn raw_transaction_by_hash(
+        &self,
+        hash: B256,
+    ) -> Result<Option<Bytes>, TransportError> {
+        self.provider().get_raw_transaction_by_hash(hash).await
     }
 
     pub async fn transaction_by_hash(
