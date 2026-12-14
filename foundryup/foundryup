@@ -111,9 +111,10 @@ main() {
 
     # Normalize versions (handle channels, versions without v prefix)
     if [[ "$FOUNDRYUP_VERSION" == "stable" ]]; then
-      # Resolve 'stable' to the latest non-prerelease GitHub release tag.
-      # The /releases/latest endpoint returns the most recent non-prerelease, non-draft release.
-      FOUNDRYUP_TAG=$(curl -fsSL "https://api.github.com/repos/$FOUNDRYUP_REPO/releases/latest" | grep '"tag_name"' | head -1 | sed -E 's/.*"([^"]+)".*/\1/')
+      # Resolve 'stable' to the latest non-prerelease GitHub release tag via
+      # the web redirect first so we avoid the unauthenticated GitHub REST API
+      # rate limit (60 req/hr per IP on shared CI/NAT networks).
+      FOUNDRYUP_TAG=$(resolve_latest_stable_tag "$FOUNDRYUP_REPO")
       if [ -z "$FOUNDRYUP_TAG" ]; then
         err "could not determine latest stable version. No stable release exists yet. Try 'sfoundryup -i nightly' instead."
       fi
@@ -476,6 +477,36 @@ install_ssolc() {
   sudo chmod +x "$SSOLC_BIN"
 
   echo "Installation complete! ssolc installed at $SSOLC_BIN"
+}
+
+resolve_latest_stable_tag() {
+  local repo="$1"
+  local latest_url=""
+
+  # Follow the web redirect on /releases/latest -> /releases/tag/<tag> to
+  # avoid the unauthenticated GitHub REST API rate limit.
+  if latest_url=$(curl -fsSLI -o /dev/null -w '%{url_effective}' "https://github.com/${repo}/releases/latest" 2>/dev/null); then
+    if [[ "$latest_url" == */releases/tag/* ]]; then
+      local tag="${latest_url##*/releases/tag/}"
+      tag="${tag%%[?#]*}"
+      tag="${tag%/}"
+      if [ -n "$tag" ]; then
+        printf '%s\n' "$tag"
+        return 0
+      fi
+    fi
+  fi
+
+  # Fallback to the GitHub REST API, honouring GITHUB_TOKEN / GH_TOKEN if set.
+  local api_args=(-fsSL)
+  local token="${GITHUB_TOKEN:-${GH_TOKEN:-}}"
+  if [ -n "$token" ]; then
+    api_args+=(-H "Authorization: Bearer ${token}")
+  fi
+  local api_resp=""
+  if api_resp=$(curl "${api_args[@]}" "https://api.github.com/repos/${repo}/releases/latest" 2>/dev/null); then
+    printf '%s\n' "$api_resp" | grep '"tag_name"' | head -1 | sed -E 's/.*"([^"]+)".*/\1/' || true
+  fi
 }
 
 usage() {
