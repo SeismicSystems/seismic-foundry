@@ -20,11 +20,12 @@ use revm::{
         BlockEnv, ContextTr, CreateScheme, JournalTr, LocalContext, LocalContextTr,
         result::{EVMError, ExecResultAndState, ExecutionResult, HaltReason, ResultAndState},
     },
+    context_interface::Cfg,
     handler::{EthFrame, EthPrecompiles, EvmTr, FrameResult, FrameTr, Handler, ItemOrResult},
     inspector::{InspectorEvmTr, InspectorHandler},
     interpreter::{
         CallInput, CallInputs, CallOutcome, CallScheme, CallValue, CreateInputs, CreateOutcome,
-        FrameInput, Gas, InstructionResult, InterpreterResult, SharedMemory,
+        FrameInput, Gas, InitialAndFloorGas, InstructionResult, InterpreterResult, SharedMemory,
         interpreter::EthInterpreter, interpreter_action::FrameInit, return_ok,
     },
     precompile::{
@@ -314,6 +315,26 @@ impl<'db, I: InspectorExt> Handler for FoundryHandler<'db, I> {
     >;
     type Error = EVMError<DatabaseError>;
     type HaltReason = HaltReason;
+
+    fn validate_initial_tx_gas(&self, evm: &Self::Evm) -> Result<InitialAndFloorGas, Self::Error> {
+        let ctx = evm.ctx_ref();
+        let spec = ctx.cfg.spec.into_eth_spec();
+        if ctx.tx.signature_gas == 0 && ctx.tx.wire_input.is_none() {
+            return Ok(revm::handler::validation::validate_initial_tx_gas(&ctx.tx, spec)?);
+        }
+        seismic_revm::handler::validate_pq_signature_admissibility(&ctx.tx)?;
+        if spec.is_enabled_in(revm::primitives::hardfork::SpecId::SHANGHAI)
+            && ctx.tx.base.kind.is_create()
+            && ctx
+                .tx
+                .wire_input
+                .as_ref()
+                .is_some_and(|wire| wire.len() > ctx.cfg.max_initcode_size())
+        {
+            return Err(revm::context::result::InvalidTransaction::CreateInitCodeSizeLimit.into());
+        }
+        Ok(seismic_revm::handler::validate_initial_tx_gas(&ctx.tx, spec)?)
+    }
 }
 
 impl<'db, I: InspectorExt> FoundryHandler<'db, I> {

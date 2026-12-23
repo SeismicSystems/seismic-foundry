@@ -516,7 +516,9 @@ where
         tx: SeismicTransaction::new(env.tx.base.clone())
             .with_tx_hash(env.tx.tx_hash)
             .with_signed_read(env.tx.signed_read)
-            .with_gas_payment(env.tx.gas_payment),
+            .with_gas_payment(env.tx.gas_payment)
+            .with_wire_input(env.tx.wire_input.clone())
+            .with_signature_gas(env.tx.signature_gas),
         chain: SeismicChain::with_live_rng_key(purpose_keys.rng_ikm.clone()),
         local: LocalContext::default(),
         error: Ok(()),

@@ -141,6 +141,8 @@ pub async fn try_spawn(mut config: NodeConfig) -> Result<(EthApi, NodeHandle)> {
     logger.set_enabled(!config.silent);
 
     let backend = Arc::new(config.setup().await?);
+    let pq_accounts =
+        config.pq_accounts_for(&config.signer_accounts).into_iter().map(|(_, signer)| signer);
 
     if config.enable_auto_impersonate {
         backend.auto_impersonate_account(true);
@@ -185,7 +187,8 @@ pub async fn try_spawn(mut config: NodeConfig) -> Result<(EthApi, NodeHandle)> {
         _ => Miner::new(mode),
     };
 
-    let dev_signer: Box<dyn EthSigner> = Box::new(DevSigner::new(signer_accounts));
+    let dev_signer: Box<dyn EthSigner> =
+        Box::new(DevSigner::new(signer_accounts).with_pq_accounts(pq_accounts));
     let mut signers = vec![dev_signer];
     if let Some(genesis) = genesis {
         let genesis_signers = genesis
