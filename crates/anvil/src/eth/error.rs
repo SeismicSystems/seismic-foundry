@@ -395,7 +395,8 @@ impl From<InvalidTransaction> for InvalidTransactionError {
             | InvalidTransaction::GasTokenInactive(_)
             | InvalidTransaction::UnsupportedGasTokenMode { .. }
             | InvalidTransaction::UnsupportedGasTokenDecimals { .. }
-            | InvalidTransaction::GasTokenBalanceModeMismatch { .. } => Self::Revm(err),
+            | InvalidTransaction::GasTokenBalanceModeMismatch { .. }
+            | InvalidTransaction::PqSignatureNotSupported => Self::Revm(err),
         }
     }
 }

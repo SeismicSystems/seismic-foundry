@@ -6,6 +6,7 @@ use alloy_primitives::{Address, B256, Signature, map::AddressHashMap};
 use alloy_signer::Signer as AlloySigner;
 use alloy_signer_local::PrivateKeySigner;
 use anvil_core::eth::transaction::{TypedTransaction, TypedTransactionRequest};
+use seismic_alloy_consensus::SeismicSignature;
 
 /// A transaction signer
 #[async_trait::async_trait]
@@ -122,14 +123,14 @@ pub fn build_typed_transaction(
 ) -> Result<TypedTransaction, BlockchainError> {
     let tx = match request {
         TypedTransactionRequest::Seismic(tx) => {
-            TypedTransaction::Seismic(tx.into_signed(signature))
+            TypedTransaction::Seismic(tx.into_signed(SeismicSignature::Ecdsa(signature)))
         }
         TypedTransactionRequest::Legacy(tx) => TypedTransaction::Legacy(tx.into_signed(signature)),
         TypedTransactionRequest::EIP2930(tx) => {
-            TypedTransaction::EIP2930(tx.into_signed(signature))
+            TypedTransaction::EIP2930(tx.into_signed(SeismicSignature::Ecdsa(signature)))
         }
         TypedTransactionRequest::EIP1559(tx) => {
-            TypedTransaction::EIP1559(tx.into_signed(signature))
+            TypedTransaction::EIP1559(tx.into_signed(SeismicSignature::Ecdsa(signature)))
         }
         TypedTransactionRequest::EIP7702(tx) => {
             TypedTransaction::EIP7702(tx.into_signed(signature))

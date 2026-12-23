@@ -36,8 +36,8 @@ use crate::{
 };
 use alloy_chains::NamedChain;
 use alloy_consensus::{
-    Account, Blob, BlockHeader, EnvKzgSettings, EthereumTxEnvelope, Header, Receipt,
-    ReceiptWithBloom, Signed, Transaction as TransactionTrait,
+    Account, Blob, BlockHeader, EnvKzgSettings, Header, Receipt, ReceiptWithBloom, Signed,
+    Transaction as TransactionTrait,
     proofs::{calculate_receipt_root, calculate_transaction_root},
     transaction::Recovered,
 };
@@ -121,7 +121,8 @@ use revm::{
     primitives::{FlaggedStorage, KECCAK_EMPTY, hardfork::SpecId as RevmSpecId},
     state::AccountInfo,
 };
-use seismic_crypto::well_known_tx_io_keypair;
+use seismic_alloy_consensus::SeismicSignedTx;
+use seismic_crypto::pq::TxIoKeypair;
 use std::{
     collections::BTreeMap,
     fmt::Debug,
@@ -371,7 +372,7 @@ impl Backend {
 
             let signer: PrivateKeySigner = EXECUTOR_PK.parse().unwrap();
 
-            let executor_wallet = EthereumWallet::new(signer);
+            let executor_wallet = EthereumWallet::from_ecdsa_signer(signer);
 
             (capabilities, Some(executor_wallet))
         } else {
@@ -475,7 +476,7 @@ impl Backend {
             executor_pk.parse().map_err(|_| RpcError::invalid_params("Invalid private key"))?;
 
         let executor = signer.address();
-        let wallet = EthereumWallet::new(signer);
+        let wallet = EthereumWallet::from_ecdsa_signer(signer);
 
         *self.executor_wallet.write() = Some(wallet);
 
@@ -1698,7 +1699,7 @@ impl Backend {
     fn check_calldata_decryption(
         seismic_request: &TransactionRequest,
     ) -> Result<(), BlockchainError> {
-        match seismic_request.to_transaction_request(&well_known_tx_io_keypair().secret_key()) {
+        match seismic_request.to_transaction_request(TxIoKeypair::well_known().secret_key()) {
             // check if we can decrypt calldata before building call env
             // because it will panic inside there
             Ok(_) => Ok(()),
@@ -1780,7 +1781,8 @@ impl Backend {
         let caller = from.unwrap_or_default();
         let to = to.as_ref().and_then(TxKind::to);
         let blob_hashes = blob_versioned_hashes.unwrap_or_default();
-        let tx_io_sk = seismic_crypto::well_known_tx_io_keypair().secret_key();
+        let tx_io = TxIoKeypair::well_known();
+        let tx_io_sk = tx_io.secret_key();
 
         let kind = match to {
             Some(addr) => TxKind::Call(*addr),
@@ -2179,7 +2181,8 @@ impl Backend {
         block_env: BlockEnv,
     ) -> Result<(InstructionResult, Option<Output>, u128, State), BlockchainError> {
         let tx_metadata = Self::validate_seismic_call_tx_metadata(&request)?;
-        let tx_io_sk = seismic_crypto::well_known_tx_io_keypair().secret_key();
+        let tx_io = TxIoKeypair::well_known();
+        let tx_io_sk = tx_io.secret_key();
         if let Some(metadata) = &tx_metadata {
             let encrypted_input = request.inner.input.clone().input.unwrap_or(Bytes::new()).clone();
             if let Err(e) = metadata.decrypt_request(&tx_io_sk, &encrypted_input) {
@@ -3850,7 +3853,8 @@ impl TransactionValidator for Backend {
             if tx_metadata.seismic_elements.signed_read {
                 return Err(InvalidTransactionError::SignedReadMismatch);
             }
-            let tx_io_sk = seismic_crypto::well_known_tx_io_keypair().secret_key();
+            let tx_io = TxIoKeypair::well_known();
+            let tx_io_sk = tx_io.secret_key();
             let _decrypted_data = inner
                 .seismic_elements
                 .decrypt_request(&tx_io_sk, &inner.input, &tx_metadata)
@@ -3961,32 +3965,32 @@ pub fn transaction_build(
         TxEnvelope::Legacy(signed_tx) => {
             let (t, sig, _) = signed_tx.into_parts();
             let new_signed = Signed::new_unchecked(t, sig, hash);
-            AnyTxEnvelope::Ethereum(EthereumTxEnvelope::Legacy(new_signed))
+            AnyTxEnvelope::Seismic(TxEnvelope::Legacy(new_signed))
         }
         TxEnvelope::Eip1559(signed_tx) => {
-            let (t, sig, _) = signed_tx.into_parts();
+            let (t, sig, _) = SeismicSignedTx::into_parts(signed_tx);
             let new_signed = Signed::new_unchecked(t, sig, hash);
-            AnyTxEnvelope::Ethereum(EthereumTxEnvelope::Eip1559(new_signed))
+            AnyTxEnvelope::Seismic(TxEnvelope::Eip1559(new_signed))
         }
         TxEnvelope::Eip2930(signed_tx) => {
-            let (t, sig, _) = signed_tx.into_parts();
+            let (t, sig, _) = SeismicSignedTx::into_parts(signed_tx);
             let new_signed = Signed::new_unchecked(t, sig, hash);
-            AnyTxEnvelope::Ethereum(EthereumTxEnvelope::Eip2930(new_signed))
+            AnyTxEnvelope::Seismic(TxEnvelope::Eip2930(new_signed))
         }
         TxEnvelope::Eip4844(signed_tx) => {
             let (t, sig, _) = signed_tx.into_parts();
             let new_signed = Signed::new_unchecked(t, sig, hash);
-            AnyTxEnvelope::Ethereum(EthereumTxEnvelope::Eip4844(new_signed.into()))
+            AnyTxEnvelope::Seismic(TxEnvelope::Eip4844(new_signed))
         }
         TxEnvelope::Eip7702(signed_tx) => {
             let (t, sig, _) = signed_tx.into_parts();
             let new_signed = Signed::new_unchecked(t, sig, hash);
-            AnyTxEnvelope::Ethereum(EthereumTxEnvelope::Eip7702(new_signed))
+            AnyTxEnvelope::Seismic(TxEnvelope::Eip7702(new_signed))
         }
         TxEnvelope::Seismic(signed_tx) => {
-            let (tx, signature, _) = signed_tx.into_parts();
+            let (tx, signature, _) = SeismicSignedTx::into_parts(signed_tx);
             let new_signed = Signed::new_unchecked(tx, signature, hash);
-            AnyTxEnvelope::Seismic(new_signed)
+            AnyTxEnvelope::Seismic(TxEnvelope::Seismic(new_signed))
         }
     };
 

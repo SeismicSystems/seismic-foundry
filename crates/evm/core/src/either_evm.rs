@@ -12,6 +12,7 @@ use revm::{
 };
 
 use crate::SeismicEvm;
+use alloy_seismic_evm::SeismicBlockEnv;
 use revm::context::result::HaltReason;
 use seismic_prelude::foundry::{OpTransaction, SeismicContext, SpecId};
 
@@ -115,6 +116,7 @@ where
     type Inspector = I;
     type Precompiles = P;
     type Spec = SpecId;
+    type BlockEnv = SeismicBlockEnv;
 
     fn block(&self) -> &BlockEnv {
         match self {
@@ -179,7 +181,7 @@ where
         }
     }
 
-    fn finish(self) -> (Self::DB, EvmEnv<Self::Spec>)
+    fn finish(self) -> (Self::DB, EvmEnv<Self::Spec, Self::BlockEnv>)
     where
         Self: Sized,
     {
@@ -265,7 +267,7 @@ where
         }
     }
 
-    fn into_env(self) -> EvmEnv<Self::Spec>
+    fn into_env(self) -> EvmEnv<Self::Spec, Self::BlockEnv>
     where
         Self: Sized,
     {

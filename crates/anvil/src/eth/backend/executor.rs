@@ -44,6 +44,7 @@ use revm::{
 use std::{fmt::Debug, sync::Arc};
 
 use foundry_evm_core::SeismicEvm;
+use seismic_crypto::{RngIkm, pq::TxIoKeypair};
 use seismic_prelude::foundry::{
     CfgEnv, RevmEvm, SeismicChain, SeismicContext, SeismicInstructions, SeismicPrecompiles,
     SeismicTransaction,
@@ -499,8 +500,8 @@ where
     // chain's RNG key with the selected epoch's `rng_ikm` on first use, so the chain below
     // must be seeded from the same `PurposeKeys` or the precompile would silently diverge.
     let purpose_keys = alloy_seismic_evm::PurposeKeys {
-        tx_io: seismic_crypto::well_known_tx_io_keypair(),
-        rng_ikm: rand::random(),
+        tx_io: TxIoKeypair::well_known(),
+        rng_ikm: RngIkm::from_bytes(rand::random()),
     };
     let eth_context = SeismicContext {
         journaled_state: {
@@ -508,7 +509,7 @@ where
             journal.set_spec_id(spec.into_eth_spec());
             journal
         },
-        block: env.evm_env.block_env.clone(),
+        block: env.evm_env.block_env.clone().into(),
         cfg: env.evm_env.cfg_env.clone(),
         // Propagate tx_hash so the RNG precompile produces random (non-zero) output.
         // See: https://github.com/SeismicSystems/seismic-revm/issues/199
@@ -516,7 +517,7 @@ where
             .with_tx_hash(env.tx.tx_hash)
             .with_signed_read(env.tx.signed_read)
             .with_gas_payment(env.tx.gas_payment),
-        chain: SeismicChain::with_live_rng_key(purpose_keys.rng_ikm),
+        chain: SeismicChain::with_live_rng_key(purpose_keys.rng_ikm.clone()),
         local: LocalContext::default(),
         error: Ok(()),
     };
