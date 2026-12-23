@@ -1063,6 +1063,7 @@ mod tests {
     use super::*;
     use alloy_primitives::B256;
     use alloy_rpc_types::Authorization;
+    use seismic_alloy_consensus::SeismicSignature;
     use similar_asserts::assert_eq;
     use std::str::FromStr;
 
@@ -1411,14 +1412,19 @@ value                0".to_string();
                 "token:0x2222222222222222222222222222222222222222",
             ),
         ] {
-            let signed = TxSeismic { gas_payment: payment, ..Default::default() }
-                .into_signed(Signature::new(U256::from(1), U256::from(1), false));
+            let signed = TxSeismic { gas_payment: payment, ..Default::default() }.into_signed(
+                SeismicSignature::Ecdsa(Signature::new(U256::from(1), U256::from(1), false)),
+            );
             let pretty = signed.pretty();
+            assert!(!pretty.contains("signatureScheme"));
             assert!(pretty.contains(&format!("gasPayment           {expected}")));
             assert!(pretty.contains("type                 74"));
             assert!(pretty.contains("signedRead           false"));
             let response = Transaction::from_transaction(
-                Recovered::new_unchecked(AnyTxEnvelope::Seismic(signed), Address::ZERO),
+                Recovered::new_unchecked(
+                    AnyTxEnvelope::Seismic(SeismicTxEnvelope::Seismic(signed)),
+                    Address::ZERO,
+                ),
                 Default::default(),
             );
             for attr in ["gasPayment", "gas_payment"] {
@@ -1429,7 +1435,7 @@ value                0".to_string();
         }
         let standard = Transaction::from_transaction(
             Recovered::new_unchecked(
-                AnyTxEnvelope::Ethereum(TxEnvelope::Legacy(
+                AnyTxEnvelope::Seismic(SeismicTxEnvelope::Legacy(
                     TxLegacy::default().into_signed(Signature::new(
                         U256::from(1),
                         U256::from(1),
@@ -1441,6 +1447,12 @@ value                0".to_string();
             Default::default(),
         );
         assert_eq!(get_pretty_tx_attr(&standard, "gasPayment"), None);
+
+        // An ML-DSA-65 signature has no `r`/`s`; its scheme and key are printed instead.
+        let pq = TxSeismic::default().into_signed(SeismicSignature::dummy_ml_dsa65());
+        let pretty = AnyTxEnvelope::Seismic(SeismicTxEnvelope::Seismic(pq)).pretty();
+        assert!(pretty.contains("signatureScheme      ml-dsa-65"));
+        assert!(pretty.contains("pqPublicKey"));
     }
 
     #[test]

@@ -1756,7 +1756,10 @@ pub fn convert_to_anvil_receipt(receipt: AnyTransactionReceipt) -> Option<Receip
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{
+        pq_tests::{encapsulate_to_sanvil, sign_ecdsa},
+        *,
+    };
     use alloy_consensus::SignableTransaction;
     use alloy_primitives::{
         FixedBytes, LogData,
@@ -1764,7 +1767,6 @@ mod tests {
         b256,
         hex::{self, FromHex},
     };
-    use seismic_crypto::well_known_tx_io_keypair;
     use std::str::FromStr;
 
     // <https://github.com/foundry-rs/foundry/issues/10852>
@@ -2021,7 +2023,7 @@ mod tests {
                     ..Default::default()
                 },
                 seismic_elements: Some(TxSeismicElements {
-                    encryption_pubkey: well_known_tx_io_keypair().public_key(),
+                    encapsulated_key: encapsulate_to_sanvil().0,
                     signed_read: true,
                     ..Default::default()
                 }),
@@ -2033,11 +2035,7 @@ mod tests {
                 panic!("expected Seismic request")
             };
             assert_eq!(tx.gas_payment, payment);
-            let signature = alloy_consensus::crypto::secp256k1::sign_message(
-                b256!("ac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80"),
-                tx.signature_hash(),
-            )
-            .unwrap();
+            let signature = sign_ecdsa(tx.signature_hash());
             let signed = TypedTransaction::Seismic(tx.into_signed(signature));
             let env = PendingTransaction::new(signed.clone()).unwrap().to_revm_tx_env();
             assert_eq!(env.gas_payment, gas_payment_to_env(payment));
@@ -2065,7 +2063,8 @@ mod tests {
 
     #[test]
     fn test_seismic_tx_encoding() {
-        // mirrors values in seismic-viem-tests/testSeismicTxEncoding
+        // mirrors values in seismic-viem-tests/testSeismicTxEncoding, with an ML-KEM-768
+        // encapsulated key in place of the former ECDH public key
         let _decrypted_input = Bytes::from_str("0xfc3c2cf4943c327f19af0efaf3b07201f608dd5c8e3954399a919b72588d3872b6819ac3d13d3656cbb38833a39ffd1e73963196a1ddfa9e4a5d595fdbebb875").unwrap();
         let encrypted_input = Bytes::from_str("0xbf645e68de8096b62950fac2d5bceb71ab1a085aed2e973a8b4f961ca77209f99116130edecd27c39fc62e1b3c05ff42d9e4382f987fc55c2011f8e4f2e66204e17174e9d2756bb20f4cdfe48bd5d237").unwrap();
         let orig_decoded_tx = TxSeismic {
@@ -2077,7 +2076,7 @@ mod tests {
             to: Address::from_str("d3e8763675e4c425df46cc3b5c0f6cbdac396046").unwrap().into(),
             value: U256::from(1000000000000000u64),
             seismic_elements: TxSeismicElements {
-                encryption_pubkey: well_known_tx_io_keypair().public_key(),
+                encapsulated_key: encapsulate_to_sanvil().0,
                 encryption_nonce: U96::from_str("0x46a2b6020bba77fcb1e676a6").unwrap(),
                 message_version: 0,
                 recent_block_hash: FixedBytes::<32>::from_hex(
@@ -2092,14 +2091,10 @@ mod tests {
         };
 
         // The mandatory selector changes the signing hash; sign the current layout.
-        let signature = alloy_consensus::crypto::secp256k1::sign_message(
-            b256!("ac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80"),
-            orig_decoded_tx.signature_hash(),
-        )
-        .unwrap();
-        let signed_tx: Signed<TxSeismic> = orig_decoded_tx.into_signed(signature);
+        let signature = sign_ecdsa(orig_decoded_tx.signature_hash());
+        let signed_tx: SeismicSigned<TxSeismic> = orig_decoded_tx.into_signed(signature);
 
-        let signer = signed_tx.recover_signer().unwrap();
+        let signer = SeismicSignedTx::recover_signer(&signed_tx).unwrap();
         let expected_signer =
             Address::from_str("0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266").unwrap();
         assert_eq!(signer, expected_signer);
@@ -2129,7 +2124,7 @@ mod tests {
             value: U256::ZERO,
             input: Bytes::new(),
             seismic_elements: TxSeismicElements {
-                encryption_pubkey: well_known_tx_io_keypair().public_key(),
+                encapsulated_key: encapsulate_to_sanvil().0,
                 encryption_nonce: U96::ZERO,
                 message_version: 0,
                 recent_block_hash: B256::ZERO,
@@ -2139,7 +2134,8 @@ mod tests {
             authorization_list: vec![],
         };
         let signature = Signature::new(U256::from(1u64), U256::from(1u64), false);
-        let signed_tt = TypedTransaction::Seismic(tx.into_signed(signature));
+        let signed_tt =
+            TypedTransaction::Seismic(tx.into_signed(SeismicSignature::Ecdsa(signature)));
         let mut buf = Vec::new();
         signed_tt.encode_2718(&mut buf);
         buf
@@ -2184,3 +2180,6 @@ mod tests {
             .expect("permissive decode must accept signed-read seismic tx");
     }
 }
+
+#[cfg(test)]
+mod pq_tests;

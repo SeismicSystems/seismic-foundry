@@ -306,7 +306,7 @@ async fn can_deploy_greeter_http() {
     let (_api, handle) = spawn(NodeConfig::test()).await;
     let wallet = handle.dev_wallets().next().unwrap();
 
-    let signer: EthereumWallet = wallet.clone().into();
+    let signer = EthereumWallet::from_ecdsa_signer(wallet.clone());
 
     let alloy_provider = http_provider_with_signer(&handle.http_endpoint(), signer);
 
