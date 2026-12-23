@@ -41,11 +41,11 @@ The following changes are made in order to support deployment and testing of shi
 
 ### 2.3 scast
 The following changes are made to support interacting with Seismic networks using `scast`:
-- **`scast send --seismic [ENCRYPTION_PRIVATE_KEY]`**: Adds client-side encryption for send transactions. When the `--seismic` flag is provided, `scast` encrypts the transaction input data before sending. An optional encryption private key can be provided; if omitted, a random key is generated. The encrypted transaction is sent as a Seismic transaction type (`TxSeismic`), with encryption parameters (public key, nonce, message version, block hash, expiry) bundled into `TxSeismicElements`.
+- **`scast send --seismic`** encrypts the input and sends a Seismic transaction. Its `TxSeismicElements` carry the encapsulation ciphertext, nonce, message version, block hash, expiry and signed-read flag.
   - Without `--gas-limit`, gas estimation uses a separate signed simulation with `signedRead=true`. Its calldata is encrypted with a fresh encryption nonce because the read intent is part of the authenticated metadata. The broadcast transaction is encrypted separately with `signedRead=false`; simulation does not commit state changes.
   - If estimation fails, `scast` warns and falls back to the latest block's gas limit. An explicit `--gas-limit` skips estimation.
-- **`scast call --seismic [ENCRYPTION_PRIVATE_KEY]`**: Adds client-side encryption/decryption for signed call (read) transactions. Call data is encrypted and sent through the provider's `seismic_call()` helper, and the response is decrypted before being returned.
-- Both commands fetch the TEE public key from the node (via `get_tee_pubkey()` RPC) to perform secp256k1 key exchange for encryption.
+- **`scast call --seismic`** encrypts a signed read and decrypts the response before returning it.
+- Both commands fetch the network’s public key through `seismic_getTeePublicKey` and encapsulate to it using ML-KEM-768.
 - EIP-1559 transactions are converted to legacy gas price format for Seismic compatibility.
 
 #### Gas payment
