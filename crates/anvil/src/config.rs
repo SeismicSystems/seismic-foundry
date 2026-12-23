@@ -1739,6 +1739,9 @@ async fn find_latest_fork_block<P: Provider<AnyNetwork>>(
 }
 
 #[cfg(test)]
+mod pq_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 

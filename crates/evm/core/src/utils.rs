@@ -236,3 +236,6 @@ pub fn configure_tx_req_env(
 
     Ok(())
 }
+
+#[cfg(test)]
+mod tests;
