@@ -75,6 +75,8 @@ use seismic_prelude::{
     foundry::{AnyNetwork, CfgEnv, OpTransaction, SpecId},
 };
 
+mod pq_fork;
+
 /// Default port the rpc will open
 pub const NODE_PORT: u16 = 8545;
 /// Default chain id of the node
@@ -1561,11 +1563,14 @@ async fn derive_block_and_transactions(
                 .collect::<Vec<_>>();
 
             // Convert the transactions to PoolTransactions
-            let force_transactions = filtered_transactions
-                .iter()
-                .map(|&transaction| PoolTransaction::try_from(transaction.clone()))
-                .collect::<Result<Vec<_>, _>>()
-                .map_err(|e| eyre::eyre!("Err converting to pool transactions {e}"))?;
+            let mut force_transactions = Vec::with_capacity(filtered_transactions.len());
+            for transaction in filtered_transactions {
+                force_transactions.push(
+                    pq_fork::pool_transaction(provider, transaction)
+                        .await
+                        .map_err(|e| eyre::eyre!("Err converting to pool transactions {e}"))?,
+                );
+            }
             Ok((transaction_block_number.saturating_sub(1), Some(force_transactions)))
         }
     }
