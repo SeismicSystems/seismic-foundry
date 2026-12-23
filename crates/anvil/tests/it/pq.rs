@@ -65,8 +65,8 @@ async fn test_funded_pq_accounts_can_be_locked() {
     assert!(api.sign_transaction(WithOtherFields::new(request)).await.is_err());
 }
 
-/// An ML-DSA-65 EIP-1559 transfer pays 84,176 gas for its signature, as on reth: the pool
-/// rejects it below 105,176 gas, a signed estimate returns 105,176 and the receipt charges it.
+/// On sanvil an ML-DSA-65 EIP-1559 transfer costs 105,176 gas, including 84,176 for
+/// the signature. The pool, the signed estimate and the receipt agree on this amount.
 /// Its transaction object is Ethereum-compatible unless `includePqSignatures` is set.
 #[tokio::test(flavor = "multi_thread")]
 async fn test_seismic_ml_dsa_65_transfer() {
