@@ -26,6 +26,8 @@ use foundry_common::{
 use foundry_config::Config;
 use futures::{StreamExt, future::join_all};
 use itertools::Itertools;
+use seismic_alloy_consensus::WireGas;
+use seismic_alloy_network::fillers::gas_limit_from_twin_estimate;
 use std::{cmp::Ordering, sync::Arc};
 
 use seismic_prelude::foundry::{
@@ -110,12 +112,14 @@ fn type_contains_shielded(ty: &str) -> bool {
 ///
 /// This is used when a transaction targets a function with shielded type parameters.
 /// The calldata is encrypted with a fresh secret encapsulated (ML-KEM-768) to the network's TEE
-/// public key.
+/// public key. A simulated gas limit (`reprice_gas_limit`) is raised by what the ciphertext costs
+/// beyond the plaintext.
 fn encrypt_transaction_for_seismic(
     tx: &mut WithOtherFields<TransactionRequest>,
     network_pubkey: &[u8],
     recent_block_hash: alloy_primitives::B256,
     recent_block_number: u64,
+    reprice_gas_limit: bool,
 ) -> Result<()> {
     let (encapsulated_key, shared_secret) = TxSeismicElements::encapsulate(network_pubkey)
         .map_err(|e| eyre::eyre!("Failed to encapsulate to the network key: {}", e))?;
@@ -151,6 +155,17 @@ fn encrypt_transaction_for_seismic(
     let encrypted_input = seismic_elements
         .client_encrypt(&original_input, &shared_secret, &metadata)
         .map_err(|e| eyre::eyre!("Failed to encrypt calldata for seismic tx: {}", e))?;
+
+    // The simulation metered the plaintext. The pool and the EVM meter the signed ciphertext,
+    // whose bytes are almost all non-zero. sforge signs with ECDSA.
+    if reprice_gas_limit && let Some(gas) = tx.inner.inner.gas {
+        let is_create = tx.inner.inner.to.is_none_or(|to| to.is_create());
+        tx.inner.inner.gas = Some(gas_limit_from_twin_estimate(
+            gas,
+            WireGas::new(&original_input, is_create, 0),
+            WireGas::new(&encrypted_input, is_create, 0),
+        ));
+    }
 
     // Set encrypted input
     tx.inner.inner.input =
@@ -540,6 +555,7 @@ impl BundledState {
                                         network_pk,
                                         *block_hash,
                                         *block_number,
+                                        !is_fixed_gas_limit,
                                     )?;
                                 }
 
