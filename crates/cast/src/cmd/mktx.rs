@@ -146,7 +146,7 @@ impl MakeTxArgs {
 
         let (tx, _) = tx_builder.build(&signer).await?;
 
-        let tx = tx.build(&EthereumWallet::new(signer)).await?;
+        let tx = tx.build(&EthereumWallet::from_ecdsa_signer(signer)).await?;
 
         let signed_tx = hex::encode(tx.encoded_2718());
         sh_println!("0x{signed_tx}")?;

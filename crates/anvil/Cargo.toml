@@ -20,6 +20,7 @@ required-features = ["cli"]
 
 [dependencies]
 # Seismic's added dependencies
+seismic-alloy-consensus.workspace = true
 seismic-crypto.workspace = true
 seismic-prelude.workspace = true
 
