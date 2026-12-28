@@ -10,21 +10,20 @@ use serde::{Deserialize, Serialize};
 pub struct RpcResponse {
     // JSON RPC version
     jsonrpc: Version,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    id: Option<Id>,
+    id: Id,
     #[serde(flatten)]
     result: ResponseResult,
 }
 
 impl From<RpcError> for RpcResponse {
     fn from(e: RpcError) -> Self {
-        Self { jsonrpc: Version::V2, id: None, result: ResponseResult::Error(e) }
+        Self { jsonrpc: Version::V2, id: Id::Null, result: ResponseResult::Error(e) }
     }
 }
 
 impl RpcResponse {
     pub fn new(id: Id, content: impl Into<ResponseResult>) -> Self {
-        Self { jsonrpc: Version::V2, id: Some(id), result: content.into() }
+        Self { jsonrpc: Version::V2, id, result: content.into() }
     }
 
     pub fn invalid_request(id: Id) -> Self {
@@ -87,5 +86,19 @@ impl From<RpcError> for Response {
 impl From<RpcResponse> for Response {
     fn from(resp: RpcResponse) -> Self {
         Self::Single(resp)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn errors_serialize_null_or_explicit_id() {
+        let parse = serde_json::to_value(RpcResponse::from(RpcError::parse_error())).unwrap();
+        assert_eq!(parse.get("id"), Some(&serde_json::Value::Null));
+
+        let invalid = serde_json::to_value(RpcResponse::invalid_request(Id::Number(42))).unwrap();
+        assert_eq!(invalid["id"], 42);
     }
 }
