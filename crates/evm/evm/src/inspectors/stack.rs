@@ -624,7 +624,7 @@ impl InspectorStackRefMut<'_> {
         gas_limit: u64,
         value: U256,
     ) -> (InterpreterResult, Option<Address>) {
-        let cached_env = Env::from(ecx.cfg.clone(), ecx.block.clone(), ecx.tx.clone());
+        let cached_env = Env::from(ecx.cfg.clone(), ecx.block.inner.clone(), ecx.tx.clone());
 
         ecx.block.basefee = 0;
         ecx.tx.chain_id = Some(ecx.cfg.chain_id);
@@ -675,7 +675,7 @@ impl InspectorStackRefMut<'_> {
 
             // need to reset the env in case it was modified via cheatcodes during execution
             *env.cfg = evm.cfg.clone();
-            *env.block = evm.block.clone();
+            *env.block = evm.block.inner.clone();
 
             *env.tx = cached_env.tx;
             env.block.basefee = cached_env.evm_env.block_env.basefee;
