@@ -251,4 +251,12 @@ mod tests {
         let normalized = normalize_path(p);
         assert_eq!(normalized, PathBuf::from("/file.txt"));
     }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn gzip_write_reports_flush_errors() {
+        let full = Path::new("/dev/full");
+        let err = write_json_gzip_file(full, &42).unwrap_err();
+        assert!(matches!(err, FsPathError::Write { path, .. } if path == full));
+    }
 }

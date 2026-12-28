@@ -79,4 +79,14 @@ mod tests {
         assert_eq!(cap.name("outer").unwrap().as_str(), "${API_KEY}");
         assert_eq!(cap.name("inner").unwrap().as_str(), "API_KEY");
     }
+
+    #[test]
+    fn unresolved_error_omits_input() {
+        let err = UnresolvedEnvVarError {
+            unresolved: "https://user:secret@rpc.invalid/${HOST}/${KEY}".into(),
+            var: "HOST".into(),
+            source: VarError::NotPresent,
+        };
+        assert_eq!(err.to_string(), "environment variable `HOST` not found");
+    }
 }

@@ -165,3 +165,17 @@ pub fn duration_since_unix_epoch() -> Duration {
     now.duration_since(SystemTime::UNIX_EPOCH)
         .unwrap_or_else(|err| panic!("Current time {now:?} is invalid: {err:?}"))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn utc_from_secs_saturates_out_of_range_timestamps() {
+        let max = DateTime::<Utc>::MAX_UTC;
+        assert_eq!(utc_from_secs(0).timestamp(), 0);
+        assert_eq!(utc_from_secs(max.timestamp() as u64).timestamp(), max.timestamp());
+        assert_eq!(utc_from_secs(max.timestamp() as u64 + 1), max);
+        assert_eq!(utc_from_secs(u64::MAX), max);
+    }
+}

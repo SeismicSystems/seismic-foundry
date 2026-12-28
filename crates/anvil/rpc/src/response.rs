@@ -88,3 +88,17 @@ impl From<RpcResponse> for Response {
         Self::Single(resp)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn errors_serialize_null_or_explicit_id() {
+        let parse = serde_json::to_value(RpcResponse::from(RpcError::parse_error())).unwrap();
+        assert_eq!(parse.get("id"), Some(&serde_json::Value::Null));
+
+        let invalid = serde_json::to_value(RpcResponse::invalid_request(Id::Number(42))).unwrap();
+        assert_eq!(invalid["id"], 42);
+    }
+}
