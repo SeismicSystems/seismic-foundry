@@ -500,7 +500,7 @@ where
     // must be seeded from the same `PurposeKeys` or the precompile would silently diverge.
     let purpose_keys = alloy_seismic_evm::PurposeKeys {
         tx_io: seismic_crypto::well_known_tx_io_keypair(),
-        rng_ikm: rand::random(),
+        rng_ikm: seismic_crypto::RngIkm::from_bytes(rand::random()),
     };
     let eth_context = SeismicContext {
         journaled_state: {
@@ -508,7 +508,7 @@ where
             journal.set_spec_id(spec.into_eth_spec());
             journal
         },
-        block: env.evm_env.block_env.clone(),
+        block: env.evm_env.block_env.clone().into(),
         cfg: env.evm_env.cfg_env.clone(),
         // Propagate tx_hash so the RNG precompile produces random (non-zero) output.
         // See: https://github.com/SeismicSystems/seismic-revm/issues/199
@@ -516,7 +516,7 @@ where
             .with_tx_hash(env.tx.tx_hash)
             .with_signed_read(env.tx.signed_read)
             .with_gas_payment(env.tx.gas_payment),
-        chain: SeismicChain::with_live_rng_key(purpose_keys.rng_ikm),
+        chain: SeismicChain::with_live_rng_key(purpose_keys.rng_ikm.clone()),
         local: LocalContext::default(),
         error: Ok(()),
     };
