@@ -25,7 +25,24 @@ pub struct TimeManager {
     interval: Arc<RwLock<Option<u64>>>,
 }
 
+/// Time overrides that survive a snapshot and revert.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct TimeSnapshot {
+    offset: i128,
+    next: Option<u64>,
+}
+
 impl TimeManager {
+    pub(crate) fn snapshot(&self) -> TimeSnapshot {
+        TimeSnapshot { offset: self.offset(), next: *self.next_exact_timestamp.read() }
+    }
+
+    pub(crate) fn restore(&self, timestamp: u64, snapshot: TimeSnapshot) {
+        *self.last_timestamp.write() = timestamp;
+        *self.offset.write() = snapshot.offset;
+        *self.next_exact_timestamp.write() = snapshot.next;
+    }
+
     pub fn new(start_timestamp: u64) -> Self {
         let time_manager = Self {
             last_timestamp: Default::default(),

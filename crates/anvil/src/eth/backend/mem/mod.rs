@@ -18,7 +18,7 @@ use crate::{
                 storage::MinedTransactionReceipt,
             },
             notifications::{NewBlockNotification, NewBlockNotifications},
-            time::{TimeManager, utc_from_secs},
+            time::{TimeManager, TimeSnapshot, utc_from_secs},
             validate::TransactionValidator,
         },
         error::{BlockchainError, ErrDetail, InvalidTransactionError},
@@ -240,7 +240,7 @@ pub struct Backend {
     /// Listeners for new blocks that get notified when a new block was imported.
     new_block_listeners: Arc<Mutex<Vec<UnboundedSender<NewBlockNotification>>>>,
     /// Keeps track of active state snapshots at a specific block.
-    active_state_snapshots: Arc<Mutex<HashMap<U256, (u64, B256)>>>,
+    active_state_snapshots: Arc<Mutex<HashMap<U256, (u64, B256, TimeSnapshot)>>>,
     enable_steps_tracing: bool,
     print_logs: bool,
     print_traces: bool,
@@ -1052,14 +1052,15 @@ impl Backend {
         let hash = self.best_hash();
         let id = self.db.write().await.snapshot_state();
         trace!(target: "backend", "creating snapshot {} at {}", id, num);
-        self.active_state_snapshots.lock().insert(id, (num, hash));
+        let time = self.time.snapshot();
+        self.active_state_snapshots.lock().insert(id, (num, hash, time));
         id
     }
 
     /// Reverts the state to the state snapshot identified by the given `id`.
     pub async fn revert_state_snapshot(&self, id: U256) -> Result<bool, BlockchainError> {
         let block = { self.active_state_snapshots.lock().remove(&id) };
-        if let Some((num, hash)) = block {
+        if let Some((num, hash, time)) = block {
             let best_block_hash = {
                 // revert the storage that's newer than the snapshot
                 let current_height = self.best_number();
@@ -1084,7 +1085,7 @@ impl Backend {
                 self.block_by_hash(best_block_hash).await?.ok_or(BlockchainError::BlockNotFound)?;
 
             let reset_time = block.header.timestamp;
-            self.time.reset(reset_time);
+            self.time.restore(reset_time, time);
 
             let mut env = self.env.write();
             env.evm_env.block_env = BlockEnv {
@@ -1104,7 +1105,11 @@ impl Backend {
     }
 
     pub fn list_state_snapshots(&self) -> BTreeMap<U256, (u64, B256)> {
-        self.active_state_snapshots.lock().clone().into_iter().collect()
+        self.active_state_snapshots
+            .lock()
+            .iter()
+            .map(|(&id, &(num, hash, _))| (id, (num, hash)))
+            .collect()
     }
 
     /// Get the current state.
