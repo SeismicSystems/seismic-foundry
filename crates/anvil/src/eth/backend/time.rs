@@ -5,9 +5,12 @@ use chrono::{DateTime, Utc};
 use parking_lot::RwLock;
 use std::{sync::Arc, time::Duration};
 
-/// Returns the `Utc` datetime for the given seconds since unix epoch
+/// Returns the UTC time for a Unix timestamp, saturating at the latest representable date.
 pub fn utc_from_secs(secs: u64) -> DateTime<Utc> {
-    DateTime::from_timestamp(secs as i64, 0).unwrap()
+    i64::try_from(secs)
+        .ok()
+        .and_then(|secs| DateTime::from_timestamp(secs, 0))
+        .unwrap_or(DateTime::<Utc>::MAX_UTC)
 }
 
 /// Manages block time
@@ -161,4 +164,18 @@ pub fn duration_since_unix_epoch() -> Duration {
     let now = SystemTime::now();
     now.duration_since(SystemTime::UNIX_EPOCH)
         .unwrap_or_else(|err| panic!("Current time {now:?} is invalid: {err:?}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn utc_from_secs_saturates_out_of_range_timestamps() {
+        let max = DateTime::<Utc>::MAX_UTC;
+        assert_eq!(utc_from_secs(0).timestamp(), 0);
+        assert_eq!(utc_from_secs(max.timestamp() as u64).timestamp(), max.timestamp());
+        assert_eq!(utc_from_secs(max.timestamp() as u64 + 1), max);
+        assert_eq!(utc_from_secs(u64::MAX), max);
+    }
 }

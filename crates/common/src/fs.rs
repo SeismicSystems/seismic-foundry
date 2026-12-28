@@ -109,10 +109,9 @@ pub fn write_json_gzip_file<T: Serialize>(path: &Path, obj: &T) -> Result<()> {
     let mut encoder = GzEncoder::new(writer, Compression::default());
     serde_json::to_writer(&mut encoder, obj)
         .map_err(|source| FsPathError::WriteJson { source, path: path.into() })?;
-    encoder
-        .finish()
-        .map_err(serde_json::Error::io)
-        .map_err(|source| FsPathError::WriteJson { source, path: path.into() })?;
+    // Ensure we surface any I/O errors on final gzip write and buffer flush.
+    let mut inner_writer = encoder.finish().map_err(|e| FsPathError::write(e, path))?;
+    inner_writer.flush().map_err(|e| FsPathError::write(e, path))?;
     Ok(())
 }
 
@@ -251,5 +250,13 @@ mod tests {
         let p = Path::new("/a/../file.txt");
         let normalized = normalize_path(p);
         assert_eq!(normalized, PathBuf::from("/file.txt"));
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn gzip_write_reports_flush_errors() {
+        let full = Path::new("/dev/full");
+        let err = write_json_gzip_file(full, &42).unwrap_err();
+        assert!(matches!(err, FsPathError::Write { path, .. } if path == full));
     }
 }
