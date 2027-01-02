@@ -1258,10 +1258,10 @@ async fn test_seismic_tee_public_key_is_ml_kem_768() {
     assert_eq!(key.as_ref(), TxIoKeypair::well_known().public_key());
 }
 
-/// The ML-DSA-65 verification precompile at `0x6B` is active: `public_key ‖ signature ‖ digest`
+/// The ML-DSA-65 verification precompile at `0x70` is active: `public_key ‖ signature ‖ digest`
 /// returns the word 1 for a valid signature and 0 otherwise.
 #[tokio::test(flavor = "multi_thread")]
-async fn test_seismic_pq_sig_verify_precompile() {
+async fn test_seismic_ml_dsa_65_verify_precompile() {
     let (api, _handle) = spawn(NodeConfig::test()).await;
     let signer = PqSigner::from_seed(&[7; 32]);
     let digest = B256::repeat_byte(0x42);
@@ -1272,7 +1272,7 @@ async fn test_seismic_pq_sig_verify_precompile() {
                 .concat();
         let request = TransactionRequest {
             inner: AlloyTransactionRequest {
-                to: Some(TxKind::Call(Address::with_last_byte(0x6B))),
+                to: Some(TxKind::Call(Address::with_last_byte(0x70))),
                 input: TransactionInput::new(input.into()),
                 ..Default::default()
             },
