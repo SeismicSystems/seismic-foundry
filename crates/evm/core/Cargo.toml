@@ -15,6 +15,9 @@ workspace = true
 
 [dependencies]
 seismic-prelude.workspace = true
+seismic-crypto.workspace = true
+seismic-revm.workspace = true
+seismic-alloy-consensus.workspace = true
 alloy-seismic-evm.workspace = true
 
 foundry-cheatcodes-spec.workspace = true

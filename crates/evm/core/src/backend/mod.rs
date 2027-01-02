@@ -2015,7 +2015,7 @@ fn commit_transaction(
     inspector: &mut dyn InspectorExt,
     unsafe_private_storage: bool,
 ) -> eyre::Result<()> {
-    configure_tx_env(env, tx);
+    configure_tx_env(env, tx)?;
 
     let now = Instant::now();
     let res = {

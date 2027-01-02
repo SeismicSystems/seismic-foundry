@@ -87,13 +87,16 @@ pub enum EthRequest {
     #[serde(rename = "eth_getFlaggedStorageAt")]
     EthGetFlaggedStorageAt(Address, U256, Option<BlockId>),
 
+    /// The trailing `includePqSignatures` adds the ML-DSA-65 signature fields to full
+    /// transactions; they are left out by default, for Ethereum compatibility.
     #[serde(rename = "eth_getBlockByHash")]
-    EthGetBlockByHash(B256, bool),
+    EthGetBlockByHash(B256, bool, #[serde(default)] Option<bool>),
 
     #[serde(rename = "eth_getBlockByNumber")]
     EthGetBlockByNumber(
         #[serde(deserialize_with = "lenient_block_number::lenient_block_number")] BlockNumber,
         bool,
+        #[serde(default)] Option<bool>,
     ),
 
     #[serde(rename = "eth_getTransactionCount")]
@@ -183,8 +186,9 @@ pub enum EthRequest {
         #[serde(default)] Option<Box<BlockOverrides>>,
     ),
 
-    #[serde(rename = "eth_getTransactionByHash", with = "sequence")]
-    EthGetTransactionByHash(TxHash),
+    /// See [`Self::EthGetBlockByHash`] for the trailing `includePqSignatures`.
+    #[serde(rename = "eth_getTransactionByHash")]
+    EthGetTransactionByHash(TxHash, #[serde(default)] Option<bool>),
 
     /// Returns the blob for a given blob versioned hash.
     #[serde(rename = "anvil_getBlobByHash", with = "sequence")]
@@ -195,10 +199,10 @@ pub enum EthRequest {
     GetBlobByTransactionHash(TxHash),
 
     #[serde(rename = "eth_getTransactionByBlockHashAndIndex")]
-    EthGetTransactionByBlockHashAndIndex(TxHash, Index),
+    EthGetTransactionByBlockHashAndIndex(TxHash, Index, #[serde(default)] Option<bool>),
 
     #[serde(rename = "eth_getTransactionByBlockNumberAndIndex")]
-    EthGetTransactionByBlockNumberAndIndex(BlockNumber, Index),
+    EthGetTransactionByBlockNumberAndIndex(BlockNumber, Index, #[serde(default)] Option<bool>),
 
     #[serde(rename = "eth_getRawTransactionByHash", with = "sequence")]
     EthGetRawTransactionByHash(TxHash),

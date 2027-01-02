@@ -485,7 +485,7 @@ impl PendingTransaction {
         }
 
         let caller = *self.sender();
-        match &self.transaction.transaction {
+        let tx_env = match &self.transaction.transaction {
             TypedTransaction::Legacy(tx) => {
                 let chain_id = tx.tx().chain_id;
                 let TxLegacy { nonce, gas_price, gas_limit, value, to, input, .. } = tx.tx();
@@ -703,8 +703,12 @@ impl PendingTransaction {
                 })
                 .with_gas_payment(gas_payment_to_env(*gas_payment))
                 .with_signed_read(seismic_elements.signed_read)
+                // The EVM executes the plaintext and meters the signed ciphertext.
+                .with_wire_input(Some(input.clone()))
             }
-        }
+        };
+        // 0 for ECDSA, `ML_DSA_65_SIGNATURE_GAS` for ML-DSA-65, as in reth.
+        tx_env.with_signature_gas(self.transaction.seismic_signature().intrinsic_gas())
     }
 }
 
@@ -1068,12 +1072,6 @@ impl TypedTransaction {
 
     /// Recovers the Ethereum address which was used to sign the transaction.
     pub fn recover(&self) -> Result<Address, alloy_primitives::SignatureError> {
-        // ML-DSA-65 transaction signatures are not admitted yet.
-        if self.seismic_signature().is_pq() {
-            return Err(alloy_primitives::SignatureError::FromBytes(
-                "post-quantum signatures are not supported",
-            ));
-        }
         let recovery_error = |_| alloy_primitives::SignatureError::FromBytes("invalid signature");
         match self {
             Self::Seismic(tx) => SeismicSignedTx::recover_signer(tx).map_err(recovery_error),
@@ -1431,7 +1429,7 @@ impl alloy_rlp::Decodable for DepositReceipt {
 pub enum TypedReceipt<T = Receipt<alloy_primitives::Log>> {
     #[serde(rename = "0x0", alias = "0x00")]
     Legacy(ReceiptWithBloom<T>),
-    #[serde(rename = "0x4A", alias = "0x4a")]
+    #[serde(rename = "0x4a", alias = "0x4A")]
     Seismic(ReceiptWithBloom<T>),
     #[serde(rename = "0x1", alias = "0x01")]
     EIP2930(ReceiptWithBloom<T>),

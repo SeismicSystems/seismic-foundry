@@ -8,7 +8,7 @@ use crate::{
     eth::{
         backend::{
             cheats::CheatsManager,
-            db::{Db, MaybeFullDatabase, SerializableState},
+            db::{Db, MaybeFullDatabase, SerializableState, SerializableTransactionType},
             env::Env,
             executor::{ExecutedTransactions, TransactionExecutor},
             fork::ClientFork,
@@ -42,7 +42,7 @@ use alloy_consensus::{
     transaction::Recovered,
 };
 use alloy_eips::{
-    eip1559::BaseFeeParams, eip4844::kzg_to_versioned_hash, eip7840::BlobParams,
+    Encodable2718, eip1559::BaseFeeParams, eip4844::kzg_to_versioned_hash, eip7840::BlobParams,
     eip7910::SystemContract,
 };
 use alloy_evm::{
@@ -112,7 +112,7 @@ use revm::{
         result::{ExecutionResult, HaltReason, Output, ResultAndState},
     },
     database::{CacheDB, WrapDatabaseRef},
-    interpreter::InstructionResult,
+    interpreter::{InstructionResult, gas::calculate_initial_tx_gas},
     precompile::{
         PrecompileId, PrecompileSpecId, Precompiles,
         secp256r1::{P256VERIFY, P256VERIFY_ADDRESS, P256VERIFY_BASE_GAS_FEE},
@@ -1150,6 +1150,26 @@ impl Backend {
 
     /// Apply [SerializableState] data to the backend storage.
     pub async fn load_state(&self, state: SerializableState) -> Result<bool, BlockchainError> {
+        // Check PQ envelopes before installing any part of a dump. Impersonation uses
+        // an ECDSA placeholder and must never replace a PQ transaction's verified sender.
+        for block in &state.blocks {
+            for stored in &block.transactions {
+                let (tx, impersonated) = match stored {
+                    SerializableTransactionType::TypedTransaction(tx) => (tx, false),
+                    SerializableTransactionType::MaybeImpersonatedTransaction(tx) => {
+                        (&tx.transaction, tx.is_impersonated())
+                    }
+                };
+                if tx.seismic_signature().is_pq()
+                    && (impersonated
+                        || matches!(tx, TypedTransaction::Seismic(tx) if tx.tx().seismic_elements.signed_read)
+                        || tx.recover().is_err()
+                        || tx.hash() != keccak256(tx.encoded_2718()))
+                {
+                    return Err(BlockchainError::FailedToDecodeSignedTransaction);
+                }
+            }
+        }
         // load the blocks and transactions into the storage
         self.blockchain.storage.write().load_blocks(state.blocks.clone());
         self.blockchain.storage.write().load_transactions(state.transactions.clone());
@@ -1660,6 +1680,7 @@ impl Backend {
                     fee_details,
                     block,
                     SeismicClassification::Untrusted,
+                    0,
                 )
             }?;
             trace!(target: "backend", "call return {:?} out: {:?} gas {} on block {}", exit, out, gas, block_number);
@@ -1672,12 +1693,16 @@ impl Backend {
     /// # Errors
     ///
     /// Returns an error if the `block_number` is greater than the current height
+    ///
+    /// `signature_gas` is the signature gas of an authenticated (signed) request: 0 for an
+    /// unsigned or ECDSA-signed one, `ML_DSA_65_SIGNATURE_GAS` for an ML-DSA-65 one.
     pub async fn seismic_call(
         &self,
         request: WithOtherFields<TransactionRequest>,
         fee_details: FeeDetails,
         block_request: Option<BlockRequest>,
         overrides: EvmOverrides,
+        signature_gas: u64,
     ) -> Result<(InstructionResult, Option<Output>, u128, State), BlockchainError> {
         self.with_database_at(block_request, |state, mut block| {
             let block_number = block.number;
@@ -1689,7 +1714,7 @@ impl Backend {
                 if let Some(block_overrides) = overrides.block {
                     alloy_evm::overrides::apply_block_overrides(*block_overrides, &mut cache_db, &mut block)?;
                 }
-                self.seismic_call_with_state(&cache_db, request, fee_details, block)
+                self.seismic_call_with_state(&cache_db, request, fee_details, block, signature_gas)
             }?;
             trace!(target: "backend", "seismic call return {:?} out: {:?} gas {} on block {}", exit, out, gas, block_number);
             Ok((exit, out, gas, state))
@@ -1723,6 +1748,7 @@ impl Backend {
         fee_details: FeeDetails,
         block_env: BlockEnv,
         classification: SeismicClassification,
+        signature_gas: u64,
     ) -> Env {
         let tx_type = match classification {
             SeismicClassification::TrustedSeismic => SEISMIC_TX_TYPE_ID,
@@ -1790,6 +1816,9 @@ impl Backend {
         };
         let value = value.unwrap_or_default();
         let chain_id = chain_id.unwrap_or(self.env.read().evm_env.cfg_env.chain_id);
+        // A signed Seismic request is metered on the ciphertext it signs, as in a block.
+        let wire_input =
+            signed_read.then(|| cloned_inner.input.input().cloned().unwrap_or_default());
         let data = match cloned_inner.to_transaction_request(&tx_io_sk) {
             Ok(tx_req) => tx_req.input.normalized_input().input.unwrap_or_default(),
             Err(e) => {
@@ -1822,7 +1851,9 @@ impl Backend {
         base.set_signed_authorization(authorization_list.unwrap_or_default());
         env.tx = OpTransaction { base, ..Default::default() }
             .with_signed_read(signed_read)
-            .with_gas_payment(alloy_evm::tx::gas_payment_to_env(gas_payment));
+            .with_gas_payment(alloy_evm::tx::gas_payment_to_env(gas_payment))
+            .with_wire_input(wire_input)
+            .with_signature_gas(signature_gas);
 
         if let Some(nonce) = nonce {
             env.tx.base.nonce = nonce;
@@ -1925,6 +1956,7 @@ impl Backend {
                         fee_details,
                         block_env.clone(),
                         SeismicClassification::Untrusted,
+                        0,
                     );
 
                     // Always disable EIP-3607
@@ -2099,10 +2131,12 @@ impl Backend {
         fee_details: FeeDetails,
         block_env: BlockEnv,
         classification: SeismicClassification,
+        signature_gas: u64,
     ) -> Result<(InstructionResult, Option<Output>, u128, State), BlockchainError> {
         let mut inspector = self.build_inspector();
         Self::check_calldata_decryption(&request)?;
-        let env = self.build_call_env(request, fee_details, block_env, classification);
+        let env =
+            self.build_call_env(request, fee_details, block_env, classification, signature_gas);
         let mut evm = self.new_evm_with_inspector_ref(state, &env, &mut inspector);
         let ResultAndState { result, state } = evm.transact(env.tx)?;
         let (exit_reason, gas_used, out) = match result {
@@ -2179,6 +2213,7 @@ impl Backend {
         request: WithOtherFields<TransactionRequest>,
         fee_details: FeeDetails,
         block_env: BlockEnv,
+        signature_gas: u64,
     ) -> Result<(InstructionResult, Option<Output>, u128, State), BlockchainError> {
         let tx_metadata = Self::validate_seismic_call_tx_metadata(&request)?;
         let tx_io = TxIoKeypair::well_known();
@@ -2199,6 +2234,7 @@ impl Backend {
             } else {
                 SeismicClassification::Untrusted
             },
+            signature_gas,
         )?;
         let output_data = out
             .map(|plaintext_output| match tx_metadata {
@@ -2259,6 +2295,7 @@ impl Backend {
                                 fee_details,
                                 block,
                                 SeismicClassification::Untrusted,
+                                0,
                             );
                             let mut evm =
                                 self.new_evm_with_inspector_ref(&cache_db, &env, &mut inspector);
@@ -2298,6 +2335,7 @@ impl Backend {
                             fee_details,
                             block.clone(),
                             SeismicClassification::Untrusted,
+                            0,
                         );
                         let mut evm =
                             self.new_evm_with_inspector_ref(&cache_db, &env, &mut inspector);
@@ -2323,8 +2361,13 @@ impl Backend {
                 .with_tracing_config(TracingInspectorConfig::from_geth_config(&config));
 
             Self::check_calldata_decryption(&request)?;
-            let env =
-                self.build_call_env(request, fee_details, block, SeismicClassification::Untrusted);
+            let env = self.build_call_env(
+                request,
+                fee_details,
+                block,
+                SeismicClassification::Untrusted,
+                0,
+            );
             let mut evm = self.new_evm_with_inspector_ref(&cache_db, &env, &mut inspector);
             let ResultAndState { result, state: _ } = evm.transact(env.tx)?;
 
@@ -2367,8 +2410,13 @@ impl Backend {
             AccessListInspector::new(request.inner.inner.access_list.clone().unwrap_or_default());
 
         Self::check_calldata_decryption(&request)?;
-        let env =
-            self.build_call_env(request, fee_details, block_env, SeismicClassification::Untrusted);
+        let env = self.build_call_env(
+            request,
+            fee_details,
+            block_env,
+            SeismicClassification::Untrusted,
+            0,
+        );
         let mut evm = self.new_evm_with_inspector_ref(state, &env, &mut inspector);
         let ResultAndState { result, state: _ } = evm.transact(env.tx)?;
         let (exit_reason, gas_used, out) = match result {
@@ -3451,6 +3499,14 @@ impl Backend {
         Ok(None)
     }
 
+    /// The original signed transaction from local block storage.
+    pub fn mined_signed_transaction(&self, hash: B256) -> Option<TypedTransaction> {
+        let storage = self.blockchain.storage.read();
+        let MinedTransaction { info, block_hash, .. } = storage.transactions.get(&hash)?;
+        let block = storage.blocks.get(block_hash)?;
+        Some(block.transactions.get(info.transaction_index as usize)?.transaction.clone())
+    }
+
     pub fn mined_transaction_by_hash(&self, hash: B256) -> Option<AnyRpcTransaction> {
         let (info, block) = {
             let storage = self.blockchain.storage.read();
@@ -3762,14 +3818,31 @@ impl TransactionValidator for Backend {
             }
         }
 
+        // Use the execution fork's rules, including EIP-7702 authorizations and EIP-3860.
+        // Seismic ignores access lists and meters the signed wire input.
+        let authorization_count = match &tx.transaction {
+            TypedTransaction::Seismic(tx) => tx.tx().authorization_list.len(),
+            TypedTransaction::EIP7702(tx) => tx.tx().authorization_list.len(),
+            _ => 0,
+        };
+        let gas = calculate_initial_tx_gas(
+            env.evm_env.cfg_env.spec.into_eth_spec(),
+            tx.data(),
+            tx.kind().is_create(),
+            0,
+            0,
+            authorization_count as u64,
+        );
+        let minimum = gas
+            .initial_gas
+            .max(gas.floor_gas)
+            .saturating_add(tx.seismic_signature().intrinsic_gas());
+        if tx.gas_limit() < minimum {
+            return Err(InvalidTransactionError::GasTooLow);
+        }
+
         // Balance and fee related checks
         if !self.disable_pool_balance_checks {
-            // Gas limit validation
-            if tx.gas_limit() < MIN_TRANSACTION_GAS as u64 {
-                warn!(target: "backend", "[{:?}] gas too low", tx.hash());
-                return Err(InvalidTransactionError::GasTooLow);
-            }
-
             // Check tx gas limit against block gas limit, if block gas limit is set.
             if !env.evm_env.cfg_env.disable_block_gas_limit
                 && tx.gas_limit() > env.evm_env.block_env.gas_limit
@@ -3993,6 +4066,9 @@ pub fn transaction_build(
             AnyTxEnvelope::Seismic(TxEnvelope::Seismic(new_signed))
         }
     };
+    // Ethereum-compatible by default, as reth: an ML-DSA-65 signature is emitted as
+    // `r/s/v/yParity = 0x0`, keeping the exact hash and sender. See `includePqSignatures`.
+    let envelope = envelope.into_eth_compat();
 
     let tx = Transaction {
         inner: Recovered::new_unchecked(
