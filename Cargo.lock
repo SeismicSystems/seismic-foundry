@@ -4336,6 +4336,8 @@ dependencies = [
  "itertools 0.14.0",
  "parking_lot",
  "revm-inspectors",
+ "seismic-alloy-consensus",
+ "seismic-alloy-network",
  "seismic-prelude",
  "semver 1.0.27",
  "serde",

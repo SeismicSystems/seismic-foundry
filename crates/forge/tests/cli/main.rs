@@ -23,6 +23,7 @@ mod install;
 mod lint;
 mod multi_script;
 mod script;
+mod seismic_wire_gas;
 mod soldeer;
 mod svm;
 mod test_cmd;
