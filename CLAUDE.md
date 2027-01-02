@@ -198,7 +198,7 @@ All core Foundry dependencies are replaced with Seismic forks pinned to specific
 - `--seismic` CLI flag on `AnvilEvmArgs`
 
 **`src/eth/api.rs`**:
-- `seismic_getTeePublicKey` RPC — returns the unsecure sample secp256k1 public key (TEE mock)
+- `seismic_getTeePublicKey` RPC — returns the well-known 1184-byte ML-KEM-768 tx-io encapsulation key (TEE mock)
 - `eth_getFlaggedStorageAt` RPC — returns `FlaggedStorage` (value + `is_private` flag)
 - `seismic_call()` handler — executes encrypted calls
 
@@ -211,7 +211,7 @@ All core Foundry dependencies are replaced with Seismic forks pinned to specific
 - `validate_seismic_call_tx_metadata()` — validates SeismicTx fields
 - `validate_pool_transaction()` — rejects invalid SeismicTx (bad signature, failed decryption, signed-read-as-write)
 - `flagged_storage_at()` — returns value + privacy flag
-- Uses `seismic_enclave::get_unsecure_sample_secp256k1_sk()` as mock TEE I/O key
+- Uses `seismic_crypto::pq::TxIoKeypair::well_known()` as mock TEE I/O key (ML-KEM-768)
 
 **`src/eth/backend/mem/state.rs`**:
 - `trie_storage()` passes `is_private` flag per leaf to `seismic-trie`
@@ -229,23 +229,23 @@ All core Foundry dependencies are replaced with Seismic forks pinned to specific
 - `SeismicGetTeePublicKey` and `EthGetFlaggedStorageAt` variants in `EthRequest` enum
 
 **`src/eth/transaction/mod.rs`**:
-- `TypedTransaction::Seismic(Signed<TxSeismic>)` variant
+- `TypedTransaction::Seismic(SeismicSigned<TxSeismic>)` variant (`EIP2930`/`EIP1559` also hold `SeismicSigned`)
 - `TypedTransactionRequest::Seismic(TxSeismic)` variant
 - `transaction_request_to_typed()` handles `SEISMIC_TX_TYPE_ID` (type 74)
 - `to_evm_tx_env()` decrypts SeismicTx calldata before EVM execution
-- `Decodable2718` recognizes type 74 and decodes into `Signed<TxSeismic>`
+- `Decodable2718` recognizes type 74 and decodes into `SeismicSigned<TxSeismic>`
 - `test_seismic_tx_encoding()` — cross-checks encoding with `seismic-viem-tests`
 
 ### `crates/cast/` — scast
 
 **`src/cmd/send.rs`**:
-- `--seismic [ENCRYPTION_PRIVATE_KEY]` flag
-- Fetches TEE pubkey via `provider.get_tee_pubkey()`, encrypts calldata via ECDH + AEAD
+- `--seismic` flag
+- Fetches TEE pubkey via `provider.get_tee_pubkey()`, encapsulates a fresh ML-KEM-768 secret to it and encrypts calldata with AEAD
 - Converts EIP-1559 gas fields to legacy `gas_price` (SeismicTx uses legacy gas format)
 - Sets `transaction_type = TxSeismic::TX_TYPE` (74)
 
 **`src/cmd/call.rs`**:
-- `--encryption-private-key [KEY]` flag
+- `--seismic` flag
 - Encrypts calldata, calls `provider.seismic_call()`, decrypts response
 
 **`src/cmd/da_estimate.rs`**:
@@ -303,7 +303,7 @@ All core Foundry dependencies are replaced with Seismic forks pinned to specific
 ### `crates/common/fmt/`
 
 **`src/ui.rs`**:
-- `UIfmt` implementation for `Signed<TxSeismic>` — pretty-prints `encryptionPubkey`, `encryptionNonce`, `messageVersion`
+- `UIfmt` implementation for `SeismicSigned<TxSeismic>` — pretty-prints `encapsulatedKey`, `encryptionNonce`, `messageVersion`
 
 ### New Directories (Seismic-only, not in upstream)
 

@@ -18,7 +18,7 @@ async fn get_past_events() {
 
     let wallet = handle.dev_wallets().next().unwrap();
     let account = wallet.address();
-    let signer: EthereumWallet = wallet.into();
+    let signer = EthereumWallet::from_ecdsa_signer(wallet);
 
     let provider = http_provider_with_signer(&handle.http_endpoint(), signer);
 
@@ -81,7 +81,7 @@ async fn get_all_events() {
 
     let wallet = handle.dev_wallets().next().unwrap();
     let account = wallet.address();
-    let signer: EthereumWallet = wallet.into();
+    let signer = EthereumWallet::from_ecdsa_signer(wallet);
 
     let provider = http_provider_with_signer(&handle.http_endpoint(), signer);
 
@@ -148,7 +148,7 @@ async fn watch_events() {
 
     let wallet = handle.dev_wallets().next().unwrap();
     let account = wallet.address();
-    let signer: EthereumWallet = wallet.into();
+    let signer = EthereumWallet::from_ecdsa_signer(wallet);
 
     let provider = http_provider_with_signer(&handle.http_endpoint(), signer.clone());
 

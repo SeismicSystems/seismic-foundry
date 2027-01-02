@@ -118,7 +118,7 @@ sol!(
 async fn test_transfer_debug_trace_call() {
     let (_api, handle) = spawn(NodeConfig::test()).await;
     let wallets = handle.dev_wallets().collect::<Vec<_>>();
-    let deployer: EthereumWallet = wallets[0].clone().into();
+    let deployer = EthereumWallet::from_ecdsa_signer(wallets[0].clone());
     let provider = http_provider_with_signer(&handle.http_endpoint(), deployer);
 
     let contract_addr = DebugTraceContract::deploy_builder(provider.clone())
@@ -127,7 +127,7 @@ async fn test_transfer_debug_trace_call() {
         .await
         .unwrap();
 
-    let caller: EthereumWallet = wallets[1].clone().into();
+    let caller = EthereumWallet::from_ecdsa_signer(wallets[1].clone());
     let caller_provider = http_provider_with_signer(&handle.http_endpoint(), caller);
     let contract = DebugTraceContract::new(contract_addr, caller_provider);
 
@@ -163,7 +163,7 @@ async fn test_transfer_debug_trace_call() {
 async fn test_call_tracer_debug_trace_call() {
     let (_api, handle) = spawn(NodeConfig::test()).await;
     let wallets = handle.dev_wallets().collect::<Vec<_>>();
-    let deployer: EthereumWallet = wallets[0].clone().into();
+    let deployer = EthereumWallet::from_ecdsa_signer(wallets[0].clone());
     let provider = http_provider_with_signer(&handle.http_endpoint(), deployer);
 
     let multicall_contract = Multicall::deploy(&provider).await.unwrap();
@@ -942,7 +942,7 @@ async fn test_trace_filter() {
 async fn test_call_tracer_debug_trace_call_js_tracer() {
     let (api, handle) = spawn(NodeConfig::test()).await;
     let wallets = handle.dev_wallets().collect::<Vec<_>>();
-    let deployer: EthereumWallet = wallets[0].clone().into();
+    let deployer = EthereumWallet::from_ecdsa_signer(wallets[0].clone());
     let provider = http_provider_with_signer(&handle.http_endpoint(), deployer);
 
     let multicall_contract = Multicall::deploy(&provider).await.unwrap();

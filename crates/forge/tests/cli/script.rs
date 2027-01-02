@@ -3182,7 +3182,7 @@ async fn deploy_contract_with_private_storage(handle: &anvil::NodeHandle) -> (Ad
     let signer = handle.dev_wallets().next().unwrap();
     let provider = SeismicProviderBuilder::new()
         .foundry()
-        .wallet(EthereumWallet::new(signer.clone()))
+        .wallet(EthereumWallet::from_ecdsa_signer(signer.clone()))
         .connect_http(reqwest::Url::parse(handle.http_endpoint().as_str()).unwrap())
         .await
         .unwrap();
@@ -3377,6 +3377,11 @@ contract DeployAndCall is Script {
         mint_tx["hasShieldedArgs"].as_bool().unwrap_or(false),
         "mint should have hasShieldedArgs: true"
     );
+    let mint_hash = serde_json::from_value(mint_tx["hash"].clone()).unwrap();
+    let mined = api.transaction_by_hash(mint_hash).await.unwrap().unwrap();
+    let mined = serde_json::to_value(mined).unwrap();
+    assert_eq!(mint_tx["transaction"]["input"], mined["input"]);
+    assert!(mined["input"].as_str().is_some_and(|value| value.len() > 2));
     // Check that arguments are redacted
     let mint_args = mint_tx["arguments"].as_array().unwrap();
     assert_eq!(mint_args.len(), 2);

@@ -2,6 +2,8 @@
 
 pub mod json_rpc_logging;
 pub mod runtime_transport;
+mod signed_gas;
+pub use signed_gas::SignedGasFiller;
 
 use crate::{
     ALCHEMY_FREE_TIER_CUPS, REQUEST_TIMEOUT,
@@ -27,7 +29,7 @@ use std::{
 };
 use url::ParseError;
 
-use seismic_prelude::foundry::{AnyNetwork, EthereumWallet, GasFiller};
+use seismic_prelude::foundry::{AnyNetwork, EthereumWallet};
 
 /// The assumed block time for unknown chains.
 /// We assume that these are chains have a faster block time.
@@ -50,11 +52,11 @@ pub type SignedFillerChain<N = AnyNetwork> = JoinFill<
         >,
         BlobGasFiller,
     >,
-    GasFiller<N>,
+    SignedGasFiller<N>,
 >;
 
-/// Build the signed filler chain with the given wallet and RPC URL.
-pub fn signed_filler_chain(wallet: EthereumWallet, rpc_url: reqwest::Url) -> SignedFillerChain {
+/// Build the signed filler chain. Estimates share the provider's authenticated transport.
+pub fn signed_filler_chain(wallet: EthereumWallet, _rpc_url: reqwest::Url) -> SignedFillerChain {
     JoinFill::new(
         JoinFill::new(
             JoinFill::new(
@@ -66,7 +68,7 @@ pub fn signed_filler_chain(wallet: EthereumWallet, rpc_url: reqwest::Url) -> Sig
             ),
             BlobGasFiller,
         ),
-        GasFiller::new(rpc_url, wallet),
+        SignedGasFiller(wallet),
     )
 }
 

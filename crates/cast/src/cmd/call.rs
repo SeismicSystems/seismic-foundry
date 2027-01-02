@@ -123,15 +123,13 @@ pub struct CallArgs {
     #[arg(long, alias = "alphanet")]
     pub odyssey: bool,
 
-    /// Encrypt calldata via ECDH and route through `seismic_call`.
+    /// Encrypt calldata via ML-KEM-768 and route through `seismic_call`.
     ///
-    /// --seismic <SK>: use this hex-encoded private key for encryption
-    ///
-    /// --seismic: generate a random ephemeral key
+    /// --seismic: encrypt to the network's ML-KEM-768 key with a fresh secret
     ///
     /// (omit flag): perform a standard `eth_call`
-    #[arg(long, value_name = "ENCRYPTION_PRIVATE_KEY")]
-    pub seismic: Option<Option<String>>,
+    #[arg(long)]
+    pub seismic: bool,
 
     #[command(flatten)]
     gas_payment: seismic_utils::GasPaymentArgs,
@@ -241,7 +239,7 @@ impl CallArgs {
             sig = Some(data);
         }
 
-        let is_seismic = seismic.is_some();
+        let is_seismic = seismic;
         // --trace follows the local, unencrypted execution path below.
         let gas_payment = gas_payment.resolve(is_seismic && !trace)?;
         let provider = utils::get_provider(&config)?;
@@ -387,28 +385,21 @@ impl CallArgs {
         let response = if is_seismic {
             let signer = eth.wallet.signer().await?;
 
-            let encryption_sk = seismic_utils::get_or_generate_encryption_key(seismic.unwrap())?;
-            let (seismic_elements, _) =
-                seismic_utils::create_seismic_elements(&provider, &encryption_sk, true).await?;
             let network_pubkey = provider.get_tee_pubkey().await?;
+            let (seismic_elements, shared_secret, _) =
+                seismic_utils::create_seismic_elements(&provider, &network_pubkey, true).await?;
             let original_input = tx.inner.input.input().unwrap_or_default().clone();
 
             tx.gas_payment = gas_payment;
             seismic_utils::prepare_seismic_fields(&mut tx, seismic_elements.clone());
-            seismic_utils::encrypt_tx_input(
-                &mut tx,
-                &original_input,
-                &network_pubkey,
-                &encryption_sk,
-                from,
-            )?;
+            seismic_utils::encrypt_tx_input(&mut tx, &original_input, &shared_secret, from)?;
 
             // Save metadata for response decryption before build() consumes the tx
             let metadata = tx
                 .metadata(from)
                 .map_err(|e| eyre::eyre!("Failed to create decryption metadata: {e}"))?;
 
-            let ethereum_wallet = EthereumWallet::from(signer);
+            let ethereum_wallet = EthereumWallet::from_ecdsa_signer(signer);
             let signed_envelope = tx.build(&ethereum_wallet).await?;
             let encoded_tx = Bytes::from(signed_envelope.encoded_2718());
 
@@ -419,7 +410,7 @@ impl CallArgs {
                 .map_err(|e| eyre::eyre!("Seismic call failed: {e}"))?;
 
             let decrypted_response = seismic_elements
-                .client_decrypt(&encrypted_response, &network_pubkey, &encryption_sk, &metadata)
+                .client_decrypt(&encrypted_response, &shared_secret, &metadata)
                 .map_err(|e| eyre::eyre!("Failed to decrypt response: {e}"))?;
 
             alloy_primitives::hex::encode_prefixed(&decrypted_response)

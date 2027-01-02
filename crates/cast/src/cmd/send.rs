@@ -40,15 +40,13 @@ pub struct SendTxArgs {
     #[arg(long, default_value = "1")]
     confirmations: u64,
 
-    /// Encrypt calldata via ECDH and send as a Seismic transaction (type 74).
+    /// Encrypt calldata via ML-KEM-768 and send as a Seismic transaction (type 74).
     ///
-    /// --seismic <SK>: use this hex-encoded private key for encryption
-    ///
-    /// --seismic: generate a random ephemeral key
+    /// --seismic: encrypt to the network's ML-KEM-768 key with a fresh secret
     ///
     /// (omit flag): send a standard transaction
-    #[arg(long, value_name = "ENCRYPTION_PRIVATE_KEY")]
-    pub seismic: Option<Option<String>>,
+    #[arg(long)]
+    pub seismic: bool,
 
     #[command(flatten)]
     gas_payment: seismic_utils::GasPaymentArgs,
@@ -115,7 +113,7 @@ impl SendTxArgs {
             seismic,
             gas_payment,
         } = self;
-        let gas_payment = gas_payment.resolve(seismic.is_some())?;
+        let gas_payment = gas_payment.resolve(seismic)?;
 
         let blob_data = if let Some(path) = path { Some(std::fs::read(path)?) } else { None };
 
@@ -156,12 +154,10 @@ impl SendTxArgs {
 
         let timeout = timeout.unwrap_or(config.transaction_timeout);
 
-        if seismic.is_some() {
+        if seismic {
             let signer = eth.wallet.signer().await?;
             let from = signer.address();
             tx::validate_from_address(eth.wallet.from, from)?;
-
-            let encryption_sk = seismic_utils::get_or_generate_encryption_key(seismic.unwrap())?;
 
             // build_raw avoids unsigned gas estimation (the node sanitizes `from`
             // on unsigned eth_estimateGas, breaking msg.sender-gated contracts).
@@ -174,36 +170,29 @@ impl SendTxArgs {
                 tx.inner.gas_price = Some(provider.get_gas_price().await?);
             }
 
-            let (seismic_elements, block_gas_limit) =
-                seismic_utils::create_seismic_elements(&provider, &encryption_sk, false).await?;
             let network_pubkey = provider.get_tee_pubkey().await?;
+            let (seismic_elements, shared_secret, block_gas_limit) =
+                seismic_utils::create_seismic_elements(&provider, &network_pubkey, false).await?;
             let original_input = tx.inner.input.input().unwrap_or_default().clone();
 
             tx.gas_payment = gas_payment;
             seismic_utils::prepare_seismic_fields(&mut tx, seismic_elements);
 
-            let wallet = EthereumWallet::from(signer);
+            let wallet = EthereumWallet::from_ecdsa_signer(signer);
             if tx.inner.gas.is_none() {
                 seismic_utils::estimate_gas_signed(
                     &provider,
                     &mut tx,
                     &wallet,
                     block_gas_limit,
-                    &network_pubkey,
-                    &encryption_sk,
+                    &shared_secret,
                 )
                 .await?;
             }
 
             // The estimate uses signed_read=true; encrypt the broadcast payload
             // separately with its original signed_read=false metadata.
-            seismic_utils::encrypt_tx_input(
-                &mut tx,
-                &original_input,
-                &network_pubkey,
-                &encryption_sk,
-                from,
-            )?;
+            seismic_utils::encrypt_tx_input(&mut tx, &original_input, &shared_secret, from)?;
 
             let signed = tx
                 .build(&wallet)
@@ -253,7 +242,7 @@ impl SendTxArgs {
             // Sign and send via eth_sendRawTransaction directly.
             // provider.send_transaction() stack overflows on the SeismicFoundry
             // network due to a recursive build() in the filler chain.
-            let wallet = EthereumWallet::from(signer);
+            let wallet = EthereumWallet::from_ecdsa_signer(signer);
             let signed = tx
                 .build(&wallet)
                 .await

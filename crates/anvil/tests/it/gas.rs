@@ -35,7 +35,7 @@ async fn test_basefee_full_block() {
     .await;
 
     let wallet = handle.dev_wallets().next().unwrap();
-    let signer: EthereumWallet = wallet.clone().into();
+    let signer = EthereumWallet::from_ecdsa_signer(wallet.clone());
 
     let provider = http_provider_with_signer(&handle.http_endpoint(), signer);
 
@@ -80,7 +80,7 @@ async fn test_basefee_half_block() {
     .await;
 
     let wallet = handle.dev_wallets().next().unwrap();
-    let signer: EthereumWallet = wallet.clone().into();
+    let signer = EthereumWallet::from_ecdsa_signer(wallet.clone());
 
     let provider = http_provider_with_signer(&handle.http_endpoint(), signer);
 
@@ -112,7 +112,7 @@ async fn test_basefee_empty_block() {
     let (api, handle) = spawn(NodeConfig::test().with_base_fee(Some(INITIAL_BASE_FEE))).await;
 
     let wallet = handle.dev_wallets().next().unwrap();
-    let signer: EthereumWallet = wallet.clone().into();
+    let signer = EthereumWallet::from_ecdsa_signer(wallet.clone());
 
     let provider = http_provider_with_signer(&handle.http_endpoint(), signer);
 

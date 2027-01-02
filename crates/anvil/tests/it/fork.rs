@@ -502,7 +502,7 @@ async fn can_deploy_greeter_on_fork() {
     let (_api, handle) = spawn(fork_config().with_fork_block_number(Some(14723772u64))).await;
 
     let wallet = handle.dev_wallets().next().unwrap();
-    let signer: EthereumWallet = wallet.into();
+    let signer = EthereumWallet::from_ecdsa_signer(wallet);
 
     let provider = http_provider_with_signer(&handle.http_endpoint(), signer);
 
@@ -1162,7 +1162,7 @@ async fn can_override_fork_chain_id() {
     .await;
 
     let wallet = handle.dev_wallets().next().unwrap();
-    let signer: EthereumWallet = wallet.into();
+    let signer = EthereumWallet::from_ecdsa_signer(wallet);
     let provider = http_provider_with_signer(&handle.http_endpoint(), signer);
 
     let greeter_contract =

@@ -9,7 +9,7 @@ use foundry_cli::{
     opts::RpcOpts,
     utils::{self, LoadConfig},
 };
-use op_alloy_consensus::OpTxEnvelope;
+use seismic_prelude::foundry::{AnyTxEnvelope, TxEnvelope};
 
 /// CLI arguments for `cast da-estimate`.
 #[derive(Debug, Parser)]
@@ -36,20 +36,15 @@ impl DAEstimateArgs {
         let tx_count = block.transactions.len();
         let mut da_estimate = 0;
         for tx in block.into_transactions_iter() {
-            // try to convert into opstack transaction
-            let tx: seismic_prelude::foundry::AnyTxEnvelope = tx.into();
-            let tx: alloy_consensus::TxEnvelope =
-                tx.try_into_envelope().expect("unsupported transaction type for DA estimate");
-            let tx = match tx {
-                alloy_consensus::TxEnvelope::Legacy(tx) => OpTxEnvelope::Legacy(tx),
-                alloy_consensus::TxEnvelope::Eip2930(tx) => OpTxEnvelope::Eip2930(tx),
-                alloy_consensus::TxEnvelope::Eip1559(tx) => OpTxEnvelope::Eip1559(tx),
-                alloy_consensus::TxEnvelope::Eip4844(_) => {
-                    panic!("EIP-4844 transactions are not supported for DA estimates")
-                }
-                alloy_consensus::TxEnvelope::Eip7702(tx) => OpTxEnvelope::Eip7702(tx),
+            let AnyTxEnvelope::Seismic(tx) = tx.into() else {
+                eyre::bail!("unsupported transaction type for DA estimate");
             };
-            // let tx = OpTxEnvelope::try_from(tx)?;
+            if matches!(tx, TxEnvelope::Seismic(_) | TxEnvelope::Eip4844(_)) {
+                eyre::bail!("unsupported transaction type for DA estimate");
+            }
+            if !tx.signature().as_ecdsa().is_some_and(|s| !s.r().is_zero() && !s.s().is_zero()) {
+                eyre::bail!("DA estimates require an ECDSA signature");
+            }
             da_estimate += op_alloy_flz::tx_estimated_size_fjord(&tx.encoded_2718());
         }
 

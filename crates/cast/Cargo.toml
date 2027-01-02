@@ -23,7 +23,8 @@ path = "bin/main.rs"
 [dependencies]
 seismic-prelude.workspace = true
 seismic-alloy-consensus = { workspace = true, features = ["k256"] }
-secp256k1 = "0.30"
+seismic-alloy-network.workspace = true
+seismic-crypto.workspace = true
 
 # lib
 foundry-block-explorers.workspace = true
@@ -60,7 +61,6 @@ alloy-ens = { workspace = true, features = ["provider"] }
 alloy-eips.workspace = true
 
 op-alloy-flz.workspace = true
-op-alloy-consensus = { workspace = true, features = ["alloy-compat"] }
 
 chrono.workspace = true
 eyre.workspace = true

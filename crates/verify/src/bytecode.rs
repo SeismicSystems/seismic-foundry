@@ -341,7 +341,6 @@ impl VerifyBytecodeArgs {
 
         let mut transaction: TransactionRequest = match transaction.0.inner.inner.inner() {
             AnyTxEnvelope::Seismic(tx) => tx.clone().into(),
-            AnyTxEnvelope::Ethereum(tx) => tx.clone().into(),
             AnyTxEnvelope::Unknown(_) => unreachable!("Unknown transaction type"),
         };
 

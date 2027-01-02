@@ -108,7 +108,7 @@ async fn can_get_block_by_number() {
     let (_api, handle) = spawn(NodeConfig::test()).await;
 
     let accounts: Vec<_> = handle.dev_wallets().collect();
-    let signer: EthereumWallet = accounts[0].clone().into();
+    let signer = EthereumWallet::from_ecdsa_signer(accounts[0].clone());
     let from = accounts[0].address();
     let to = accounts[1].address();
 
@@ -134,7 +134,7 @@ async fn can_get_pending_block() {
     let (api, handle) = spawn(NodeConfig::test()).await;
 
     let accounts: Vec<_> = handle.dev_wallets().collect();
-    let signer: EthereumWallet = accounts[0].clone().into();
+    let signer = EthereumWallet::from_ecdsa_signer(accounts[0].clone());
     let from = accounts[0].address();
     let to = accounts[1].address();
 
@@ -170,7 +170,7 @@ async fn can_get_pending_block() {
 async fn can_estimate_gas_with_undersized_max_fee_per_gas() {
     let (api, handle) = spawn(NodeConfig::test()).await;
     let wallet = handle.dev_wallets().next().unwrap();
-    let signer: EthereumWallet = wallet.clone().into();
+    let signer = EthereumWallet::from_ecdsa_signer(wallet.clone());
 
     let provider = http_provider_with_signer(&handle.http_endpoint(), signer);
 
@@ -204,7 +204,7 @@ async fn can_call_on_pending_block() {
     let (api, handle) = spawn(NodeConfig::test()).await;
 
     let wallet = handle.dev_wallets().next().unwrap();
-    let signer: EthereumWallet = wallet.clone().into();
+    let signer = EthereumWallet::from_ecdsa_signer(wallet.clone());
     let sender = wallet.address();
 
     let provider = http_provider_with_signer(&handle.http_endpoint(), signer);
@@ -278,7 +278,7 @@ async fn can_call_on_pending_block() {
 async fn can_call_with_undersized_max_fee_per_gas() {
     let (api, handle) = spawn(NodeConfig::test()).await;
     let wallet = handle.dev_wallets().next().unwrap();
-    let signer: EthereumWallet = wallet.clone().into();
+    let signer = EthereumWallet::from_ecdsa_signer(wallet.clone());
 
     let node_url = Url::parse(&handle.http_endpoint()).unwrap();
 
@@ -312,7 +312,7 @@ async fn can_call_with_undersized_max_fee_per_gas() {
 async fn enforces_state_override_policy() {
     let (api, handle) = spawn(NodeConfig::test()).await;
     let wallet = handle.dev_wallets().next().unwrap();
-    let signer: EthereumWallet = wallet.clone().into();
+    let signer = EthereumWallet::from_ecdsa_signer(wallet.clone());
     let account = wallet.address();
 
     let provider = http_provider_with_signer(&handle.http_endpoint(), signer);

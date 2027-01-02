@@ -1,5 +1,6 @@
 //! Helper trait and functions to format Ethereum types.
 
+use crate::seismic_ui::{ecdsa_or_zero, pretty_pq_signature};
 use alloy_consensus::{Eip658Value, Transaction as TxTrait, TxEnvelope, TxType, Typed2718};
 use alloy_network::{AnyHeader, ReceiptResponse};
 use alloy_primitives::{Address, Bloom, Bytes, FixedBytes, I256, U8, U64, U256, Uint, hex};
@@ -8,6 +9,7 @@ use alloy_rpc_types::{
 };
 use alloy_serde::{OtherFields, WithOtherFields};
 use revm::context_interface::transaction::SignedAuthorization;
+use seismic_alloy_consensus::{SeismicSigned, SeismicTxEnvelope};
 use serde::Deserialize;
 
 use seismic_prelude::foundry::{
@@ -492,7 +494,7 @@ value                {}",
 impl UIfmt for AnyTxEnvelope {
     fn pretty(&self) -> String {
         match self {
-            Self::Ethereum(envelop) => envelop.pretty(),
+            Self::Seismic(envelope) => envelope.pretty(),
             Self::Unknown(tx) => {
                 format!(
                     "
@@ -505,7 +507,6 @@ type                 {}
                     tx.inner.fields.pretty(),
                 )
             }
-            Self::Seismic(tx) => tx.pretty(),
         }
     }
 }
@@ -520,10 +521,11 @@ impl UIfmt for seismic_alloy_consensus::GasPayment {
     }
 }
 
-impl UIfmt for alloy_consensus::Signed<seismic_prelude::foundry::TxSeismic> {
+impl UIfmt for SeismicSigned<seismic_prelude::foundry::TxSeismic> {
     fn pretty(&self) -> String {
         let tx = self.tx();
         let elements = &tx.seismic_elements;
+        let signature = ecdsa_or_zero(self.signature());
         format!(
             "
 chainId              {}
@@ -540,12 +542,12 @@ type                 {}
 yParity              {}
 value                {}
 encryptionNonce      {}
-encryptionPubkey     {}
+encapsulatedKey      {}
 messageVersion       {}
 recentBlockHash      {}
 expiresAtBlock       {}
 signedRead           {}
-authorizationList    {}",
+authorizationList    {}{}",
             tx.chain_id.pretty(),
             tx.gas_limit.pretty(),
             tx.gas_price.pretty(),
@@ -553,19 +555,20 @@ authorizationList    {}",
             self.hash().pretty(),
             tx.input.pretty(),
             tx.nonce.pretty(),
-            FixedBytes::from(self.signature().r()).pretty(),
-            FixedBytes::from(self.signature().s()).pretty(),
+            FixedBytes::from(signature.r()).pretty(),
+            FixedBytes::from(signature.s()).pretty(),
             tx.to().pretty(),
             seismic_prelude::foundry::SEISMIC_TX_TYPE_ID,
-            u64::from(self.signature().v()).pretty(),
+            u64::from(signature.v()).pretty(),
             tx.value.pretty(),
             elements.encryption_nonce,
-            elements.encryption_pubkey,
+            elements.encapsulated_key.pretty(),
             elements.message_version,
             elements.recent_block_hash.pretty(),
             elements.expires_at_block.pretty(),
             elements.signed_read,
             tx.authorization_list.pretty(),
+            pretty_pq_signature(self.signature()),
         )
     }
 }
@@ -884,14 +887,7 @@ impl UIfmt for SignedAuthorization {
 /// Returns the `UiFmt::pretty()` formatted attribute of the transactions
 pub fn get_pretty_tx_attr(transaction: &Transaction<AnyTxEnvelope>, attr: &str) -> Option<String> {
     let sig = match &transaction.inner.inner() {
-        AnyTxEnvelope::Ethereum(envelope) => match &envelope {
-            TxEnvelope::Eip2930(tx) => Some(tx.signature()),
-            TxEnvelope::Eip1559(tx) => Some(tx.signature()),
-            TxEnvelope::Eip4844(tx) => Some(tx.signature()),
-            TxEnvelope::Eip7702(tx) => Some(tx.signature()),
-            TxEnvelope::Legacy(tx) => Some(tx.signature()),
-        },
-        AnyTxEnvelope::Seismic(tx) => Some(tx.signature()),
+        AnyTxEnvelope::Seismic(envelope) => Some(ecdsa_or_zero(&envelope.signature())),
         _ => None,
     };
     match attr {
@@ -901,7 +897,9 @@ pub fn get_pretty_tx_attr(transaction: &Transaction<AnyTxEnvelope>, attr: &str) 
         "gas" => Some(transaction.gas_limit().pretty()),
         "gasPrice" | "gas_price" => Some(Transaction::gas_price(transaction).pretty()),
         "gasPayment" | "gas_payment" => match transaction.inner.inner() {
-            AnyTxEnvelope::Seismic(tx) => Some(tx.tx().gas_payment.pretty()),
+            AnyTxEnvelope::Seismic(SeismicTxEnvelope::Seismic(tx)) => {
+                Some(tx.tx().gas_payment.pretty())
+            }
             _ => None,
         },
         "hash" => Some(alloy_network::TransactionResponse::tx_hash(transaction).pretty()),
@@ -1065,6 +1063,7 @@ mod tests {
     use super::*;
     use alloy_primitives::B256;
     use alloy_rpc_types::Authorization;
+    use seismic_alloy_consensus::SeismicSignature;
     use similar_asserts::assert_eq;
     use std::str::FromStr;
 
@@ -1413,14 +1412,19 @@ value                0".to_string();
                 "token:0x2222222222222222222222222222222222222222",
             ),
         ] {
-            let signed = TxSeismic { gas_payment: payment, ..Default::default() }
-                .into_signed(Signature::new(U256::from(1), U256::from(1), false));
+            let signed = TxSeismic { gas_payment: payment, ..Default::default() }.into_signed(
+                SeismicSignature::Ecdsa(Signature::new(U256::from(1), U256::from(1), false)),
+            );
             let pretty = signed.pretty();
+            assert!(!pretty.contains("signatureScheme"));
             assert!(pretty.contains(&format!("gasPayment           {expected}")));
             assert!(pretty.contains("type                 74"));
             assert!(pretty.contains("signedRead           false"));
             let response = Transaction::from_transaction(
-                Recovered::new_unchecked(AnyTxEnvelope::Seismic(signed), Address::ZERO),
+                Recovered::new_unchecked(
+                    AnyTxEnvelope::Seismic(SeismicTxEnvelope::Seismic(signed)),
+                    Address::ZERO,
+                ),
                 Default::default(),
             );
             for attr in ["gasPayment", "gas_payment"] {
@@ -1431,7 +1435,7 @@ value                0".to_string();
         }
         let standard = Transaction::from_transaction(
             Recovered::new_unchecked(
-                AnyTxEnvelope::Ethereum(TxEnvelope::Legacy(
+                AnyTxEnvelope::Seismic(SeismicTxEnvelope::Legacy(
                     TxLegacy::default().into_signed(Signature::new(
                         U256::from(1),
                         U256::from(1),
@@ -1443,6 +1447,12 @@ value                0".to_string();
             Default::default(),
         );
         assert_eq!(get_pretty_tx_attr(&standard, "gasPayment"), None);
+
+        // An ML-DSA-65 signature has no `r`/`s`; its scheme and key are printed instead.
+        let pq = TxSeismic::default().into_signed(SeismicSignature::dummy_ml_dsa65());
+        let pretty = AnyTxEnvelope::Seismic(SeismicTxEnvelope::Seismic(pq)).pretty();
+        assert!(pretty.contains("signatureScheme      ml-dsa-65"));
+        assert!(pretty.contains("pqPublicKey"));
     }
 
     #[test]

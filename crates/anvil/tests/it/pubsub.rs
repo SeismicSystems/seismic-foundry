@@ -119,9 +119,11 @@ async fn test_sub_logs() {
 async fn test_sub_logs_impersonated() {
     let (api, handle) = spawn(NodeConfig::test()).await;
     let wallet = handle.dev_wallets().next().unwrap();
-    let provider =
-        connect_pubsub_with_wallet(&handle.ws_endpoint(), EthereumWallet::from(wallet.clone()))
-            .await;
+    let provider = connect_pubsub_with_wallet(
+        &handle.ws_endpoint(),
+        EthereumWallet::from_ecdsa_signer(wallet.clone()),
+    )
+    .await;
 
     // impersonate account
     let impersonate = Address::random();
@@ -164,9 +166,11 @@ async fn test_sub_logs_impersonated() {
 async fn test_filters_legacy() {
     let (_api, handle) = spawn(NodeConfig::test()).await;
     let wallet = handle.dev_wallets().next().unwrap();
-    let provider =
-        connect_pubsub_with_wallet(&handle.ws_endpoint(), EthereumWallet::from(wallet.clone()))
-            .await;
+    let provider = connect_pubsub_with_wallet(
+        &handle.ws_endpoint(),
+        EthereumWallet::from_ecdsa_signer(wallet.clone()),
+    )
+    .await;
 
     let from = wallet.address();
 
@@ -201,9 +205,11 @@ async fn test_filters_legacy() {
 async fn test_filters() {
     let (_api, handle) = spawn(NodeConfig::test()).await;
     let wallet = handle.dev_wallets().next().unwrap();
-    let provider =
-        connect_pubsub_with_wallet(&handle.ws_endpoint(), EthereumWallet::from(wallet.clone()))
-            .await;
+    let provider = connect_pubsub_with_wallet(
+        &handle.ws_endpoint(),
+        EthereumWallet::from_ecdsa_signer(wallet.clone()),
+    )
+    .await;
 
     let from = wallet.address();
 

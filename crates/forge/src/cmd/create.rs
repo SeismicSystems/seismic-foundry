@@ -193,7 +193,7 @@ impl CreateArgs {
             // Deploy with signer
             let signer = self.eth.wallet.signer().await?;
             let deployer = signer.address();
-            let wallet = EthereumWallet::new(signer);
+            let wallet = EthereumWallet::from_ecdsa_signer(signer);
             let provider = ProviderBuilder::<_, _, AnyNetwork>::default()
                 .wallet(wallet.clone())
                 .connect_provider(provider);
